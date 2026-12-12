@@ -1,6 +1,8 @@
 package com.github.laplusijns;
 
 import java.text.Normalizer;
+import java.time.DateTimeException;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
@@ -13,13 +15,13 @@ import org.springframework.stereotype.Component;
 class InvoiceTextExtractor {
 
     private static final Pattern INVOICE_NUMBER = Pattern.compile(
-            "(?<![A-Z0-9])([A-Z]{2})\\s*[-‐‑‒–—]?\\s*((?:\\d\\s*){8})(?!\\d)");
+            "(?<![A-Z0-9])([A-Z]{2})\\s*[-‐‑‒–—]?\\s*((?:\\d\\s*){7}\\d)(?![A-Z0-9])");
     private static final Pattern PERIOD = Pattern.compile(
             "(?<!\\d)(\\d{2,3})\\s*年\\s*(\\d{1,2})\\s*[-~～至到]\\s*(\\d{1,2})\\s*月");
     private static final Pattern CHINESE_DATE =
-            Pattern.compile("(?<!\\d)(\\d{2,4})\\s*年\\s*(\\d{1,2})\\s*月");
+            Pattern.compile("(?<!\\d)(\\d{2,4})\\s*年\\s*(\\d{1,2})\\s*月(?:\\s*(\\d{1,2})\\s*日)?");
     private static final Pattern NUMERIC_DATE = Pattern.compile(
-            "(?<!\\d)(\\d{3,4})\\s*[/.-]\\s*(\\d{1,2})\\s*[/.-]\\s*\\d{1,2}(?!\\d)");
+            "(?<!\\d)(\\d{3,4})\\s*[/.-]\\s*(\\d{1,2})\\s*[/.-]\\s*(\\d{1,2})(?!\\d)");
 
     Optional<InvoiceOcrResult> extract(final List<String> recognizedTexts) {
         final String text = Normalizer.normalize(
@@ -45,7 +47,7 @@ class InvoiceTextExtractor {
         return Optional.of(matcher.group(1) + "-" + matcher.group(2).replaceAll("\\s+", ""));
     }
 
-    private Optional<String> findInvoicePeriod(final String text) {
+    static Optional<String> findInvoicePeriod(final String text) {
         final Matcher periodMatcher = PERIOD.matcher(text);
         while (periodMatcher.find()) {
             final int year = Integer.parseInt(periodMatcher.group(1));
@@ -64,27 +66,36 @@ class InvoiceTextExtractor {
         return findPeriodFromDate(NUMERIC_DATE.matcher(text));
     }
 
-    private Optional<String> findPeriodFromDate(final Matcher matcher) {
+    private static Optional<String> findPeriodFromDate(final Matcher matcher) {
         while (matcher.find()) {
-            final int year = toRocYear(Integer.parseInt(matcher.group(1)));
-            final int month = Integer.parseInt(matcher.group(2));
-            if (isValidYear(year) && month >= 1 && month <= 12) {
-                final int startMonth = month % 2 == 0 ? month - 1 : month;
-                return Optional.of(formatPeriod(year, startMonth));
+            final var period = periodFromDate(matcher.group(1), matcher.group(2), matcher.group(3));
+            if (period.isPresent()) {
+                return period;
             }
         }
         return Optional.empty();
     }
 
-    private int toRocYear(final int year) {
-        return year >= 1912 ? year - 1911 : year;
+    static Optional<String> periodFromDate(final String yearText, final String monthText, final String dayText) {
+        final int year = Integer.parseInt(yearText);
+        final int rocYear = yearText.length() == 4 ? year - 1911 : year;
+        if (!isValidYear(rocYear)) {
+            return Optional.empty();
+        }
+        final int month = Integer.parseInt(monthText);
+        try {
+            LocalDate.of(rocYear + 1911, month, dayText == null ? 1 : Integer.parseInt(dayText));
+        } catch (DateTimeException e) {
+            return Optional.empty();
+        }
+        return Optional.of(formatPeriod(rocYear, month % 2 == 0 ? month - 1 : month));
     }
 
-    private boolean isValidYear(final int year) {
+    private static boolean isValidYear(final int year) {
         return year > 0 && year <= 999;
     }
 
-    private String formatPeriod(final int year, final int startMonth) {
+    private static String formatPeriod(final int year, final int startMonth) {
         return "%d年%02d-%02d月".formatted(year, startMonth, startMonth + 1);
     }
 }

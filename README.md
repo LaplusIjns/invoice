@@ -28,28 +28,34 @@ flowchart TD
     queued -->|入列失敗| failed["更新狀態為失敗"]
     worker --> input{"首次辨識？"}
     input -->|是| prepare["解碼 Base64，快取原圖並嘗試產生縮圖"]
-    input -->|重新辨識| paddle
-    prepare --> paddle["呼叫 PaddleX OCR，讀取 rec_texts<br/>擷取發票號碼並轉換為民國雙月期別"]
+    input -->|重新辨識| qr
+    prepare --> qr["ZXing 掃描多個 QR Code，逐一解析並保留去重後的號碼"]
+    qr --> qrValid{"能從同一個碼取得有效號碼與開立日期<br/>且只有一組號碼與期別？"}
+    qrValid -->|是| prize
+    qrValid -->|否或掃描失敗| paddle["呼叫 PaddleOCR（PaddleX /ocr）<br/>從 rec_texts 擷取號碼與期別"]
     paddle --> valid{"取得有效號碼及期別？"}
-    valid -->|是| qr
-    valid -->|缺少欄位、服務異常或逾時| ai["以原圖呼叫多模態 AI<br/>將 JSON 轉為號碼及期別，空回應使用 N/A"]
-    ai --> qr["以 ZXing 掃描原圖的 QR Code<br/>擷取並去重發票號碼"]
-    qr --> prize["用 OCR 期別及號碼末 8 碼<br/>依財政部 RSS 中獎號碼快照對獎"]
+    valid -->|是| prize
+    valid -->|缺漏、格式錯誤、服務異常或逾時| ai["以原圖呼叫多模態 AI<br/>將 JSON 轉為號碼及期別，空回應使用 N/A"]
+    ai --> prize["用民國雙月期別及號碼末 8 碼<br/>依財政部 RSS 中獎號碼快照對獎"]
     prize --> pending["儲存發票號碼、期別、QR 號碼及對獎結果<br/>更新狀態為待確認"]
     worker -.->|辨識工作發生例外，例如 AI 呼叫失敗| failed
 
     pending --> results["結果頁透過工作階段訂閱更新列表"]
     failed --> results
-    results -->|待確認| verify{"比對 OCR 號碼與 QR 號碼"}
-    verify -->|所有 QR 號碼均與 OCR 一致| passed["通過"]
-    verify -->|至少一個 QR 號碼與 OCR 不符| suspicious["可疑"]
+    results -->|待確認| verify{"比對採用的號碼與 QR 號碼"}
+    verify -->|所有 QR 號碼均與採用的號碼一致| passed["通過"]
+    verify -->|至少一個 QR 號碼與採用的號碼不符| suspicious["可疑"]
     verify -->|未取得 QR 號碼| noQr["無 QR"]
     results -->|選擇重新辨識| retry{"快取中有原圖？"}
     retry -->|有，沿用同一筆紀錄| queued
     retry -->|無| missing["顯示找不到原始發票圖片"]
 ```
 
-結果頁先載入目前工作階段的紀錄，再透過訂閱接收「排隊中」、「辨識中」及最終狀態。AI 回傳 `N/A` 欄位時，流程仍會掃描 QR Code，並將辨識欄位交給對獎服務處理。
+結果頁先載入目前工作階段的紀錄，再透過訂閱接收「排隊中」、「辨識中」及最終狀態。
+
+掃描時會嘗試解讀左右兩個 QR Code，不依位置或解碼順序選擇。主碼的發票號碼後緊接開立日期（西元 YYYYMMDD 或民國 YYYMMDD），其後還可有隨機碼、金額等資料。例如 `AB1234567820261116…` 會得到 `AB-12345678` 和 `115年11-12月`。以 `**` 開頭的商品明細不參與對獎。只有號碼而缺少有效日期的碼仍可供結果頁比對。
+
+「通過」表示所有讀到的 QR 號碼都與採用的號碼一致。直接採用 QR 資料時，不會另外呼叫 OCR 交叉驗證。
 
 ### PaddleX setup
 
@@ -60,7 +66,7 @@ paddlex --install serving
 paddlex --serve --pipeline OCR --host 127.0.0.1 --port 16601
 ```
 
-The application calls `POST http://127.0.0.1:16601/ocr`. If the service is
+If QR recognition is inconclusive, the application calls `POST http://127.0.0.1:16601/ocr`. If the service is
 unavailable, times out, or does not return both a valid invoice number and
 invoice period, multimodal AI OCR is used as a fallback.
 

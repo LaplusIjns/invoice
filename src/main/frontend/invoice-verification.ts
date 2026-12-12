@@ -5,15 +5,15 @@ function normalizeInvoiceNumber(value: string): string {
 }
 
 export function getInvoiceVerificationStatus(
-  paddleInvoiceNumber: string,
+  invoiceNumber: string,
   qrInvoiceNumbers: readonly string[] | undefined,
 ): InvoiceVerificationStatus {
   if (!qrInvoiceNumbers || qrInvoiceNumbers.length === 0) {
     return '無 QR';
   }
 
-  const paddleNumber = normalizeInvoiceNumber(paddleInvoiceNumber);
+  const normalizedNumber = normalizeInvoiceNumber(invoiceNumber);
   const allQrNumbersMatch =
-    paddleNumber.length > 0 && qrInvoiceNumbers.every((number) => normalizeInvoiceNumber(number) === paddleNumber);
+    normalizedNumber.length > 0 && qrInvoiceNumbers.every((number) => normalizeInvoiceNumber(number) === normalizedNumber);
   return allQrNumbersMatch ? '通過' : '可疑';
 }

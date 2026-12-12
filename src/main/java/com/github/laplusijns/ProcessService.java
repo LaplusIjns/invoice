@@ -24,8 +24,6 @@ import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingQueue;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 import javax.imageio.ImageIO;
 import org.jspecify.annotations.NonNull;
 import org.slf4j.Logger;
@@ -221,8 +219,8 @@ public class ProcessService {
                 final String mimeTypeString = parts[0].replace("data:", "");
                 final MimeType mimeType = MimeTypeUtils.parseMimeType(mimeTypeString);
 
-                final Invoice invoice = recognizeInvoice(imageBytes, mimeType);
-                final List<String> qrInvoiceNumbers = invoiceQrCodeReader.readInvoiceNumbers(imageBytes);
+                final var qr = invoiceQrCodeReader.scan(imageBytes);
+                final Invoice invoice = recognizeInvoice(qr, imageBytes, mimeType);
 
                 final InvoiceResult result = checkInvoiceResult(invoice);
 
@@ -230,7 +228,7 @@ public class ProcessService {
                         key,
                         invoice.invoiceNumber,
                         invoice.invoiceDate,
-                        qrInvoiceNumbers,
+                        qr.numbers(),
                         result,
                         uuid,
                         InvoiceProcessingStatus.PENDING_CONFIRMATION);
@@ -347,8 +345,8 @@ public class ProcessService {
         final List<InvoiceDTO> data = userData.getData();
         updateInvoiceStatus(data, jsessionId, key, InvoiceProcessingStatus.RECOGNIZING);
         try {
-            final Invoice invoice = recognizeInvoice(imageBytes, mimeType);
-            final List<String> qrInvoiceNumbers = invoiceQrCodeReader.readInvoiceNumbers(imageBytes);
+            final var qr = invoiceQrCodeReader.scan(imageBytes);
+            final Invoice invoice = recognizeInvoice(qr, imageBytes, mimeType);
             final InvoiceResult result = checkInvoiceResult(invoice);
             InvoiceDTO updatedInvoice = null;
             synchronized (data) {
@@ -359,7 +357,7 @@ public class ProcessService {
                                 existingInvoice.key(),
                                 invoice.invoiceNumber,
                                 invoice.invoiceDate,
-                                qrInvoiceNumbers,
+                                qr.numbers(),
                                 result,
                                 existingInvoice.imageUrl(),
                                 InvoiceProcessingStatus.PENDING_CONFIRMATION);
@@ -399,7 +397,13 @@ public class ProcessService {
         return MimeTypeUtils.parseMimeType("image/png");
     }
 
-    private Invoice recognizeInvoice(final byte[] imageBytes, final MimeType mimeType) {
+    private Invoice recognizeInvoice(
+            final InvoiceQrCodeReader.Scan qr, final byte[] imageBytes, final MimeType mimeType) {
+        if (qr.invoice().isPresent()) {
+            final var result = qr.invoice().get();
+            return new Invoice(result.invoiceNumber(), result.invoiceDate());
+        }
+
         try {
             final var paddleXResult = paddleXOcrClient.recognize(imageBytes);
             if (paddleXResult.isPresent()) {
@@ -457,23 +461,8 @@ public class ProcessService {
         }
 
         public void setInvoiceDate(final String invoiceDate) {
-            this.invoiceDate = invoiceDate.replaceAll("\\s+", "");
-            final Pattern pattern = Pattern.compile("\\d{3}年\\d{2}-\\d{2}月");
-            final Matcher matcher = pattern.matcher(this.invoiceDate);
-
-            final Pattern pattern2 = Pattern.compile("(\\d+)年(\\d{1,2})-(\\d{1,2})月");
-            final Matcher matcher2 = pattern2.matcher(this.invoiceDate);
-            if (matcher.find()) {
-                this.invoiceDate = matcher.group();
-            }
-            if (matcher2.find()) {
-                final String newStr = "%s年%02d-%02d月"
-                        .formatted(
-                                matcher.group(1),
-                                Integer.parseInt(matcher.group(2)),
-                                Integer.parseInt(matcher.group(3)));
-                this.invoiceDate = newStr;
-            }
+            this.invoiceDate = InvoiceTextExtractor.findInvoicePeriod(invoiceDate.replaceAll("\\s+", ""))
+                    .orElse(NA);
         }
 
         public Invoice(@NonNull final String invoiceNumber, @NonNull final String invoiceDate) {

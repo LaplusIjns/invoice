@@ -371,7 +371,7 @@ export default function ResultView() {
         <GridColumn header="狀態" renderer={ProcessingStatusRenderer} autoWidth flexGrow={0} />
         <GridColumn header="發票號碼" path="invoiceNumber" autoWidth flexGrow={2} />
         <GridColumn header="QR Code 發票號碼" renderer={QrInvoiceNumbersRenderer} autoWidth flexGrow={2} />
-        <GridColumn header="Paddle / QR 比對" renderer={VerificationRenderer} autoWidth flexGrow={1} />
+        <GridColumn header="發票號碼 / QR 比對" renderer={VerificationRenderer} autoWidth flexGrow={1} />
         <GridColumn header="發票日期" path="invoiceDate" />
         <GridColumn header="結果" path="result" autoWidth flexGrow={2} />
       </Grid>
