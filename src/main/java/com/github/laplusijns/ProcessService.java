@@ -26,6 +26,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingQueue;
 import javax.imageio.ImageIO;
 import org.jspecify.annotations.NonNull;
+import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.client.ChatClient;
@@ -174,7 +175,7 @@ public class ProcessService {
                         key,
                         invoice.invoiceNumber,
                         invoice.invoiceDate,
-                        List.of(),
+                        InvoiceRecognitionSource.MANUAL,
                         result,
                         "",
                         InvoiceProcessingStatus.PENDING_CONFIRMATION);
@@ -196,7 +197,7 @@ public class ProcessService {
         }
         final List<InvoiceDTO> data = userData.getData();
         final InvoiceDTO initDTO = new InvoiceDTO(
-                key, "", "", List.of(), InvoiceResult.PROGRESS, uuid, InvoiceProcessingStatus.QUEUED);
+                key, "", "", null, InvoiceResult.PROGRESS, uuid, InvoiceProcessingStatus.QUEUED);
         final EmitResult initEmitResult = invoiceChannels.tryEmitNext(jsessionId, initDTO);
         data.add(initDTO);
         log.info("exception emitResult {}", initEmitResult);
@@ -219,8 +220,8 @@ public class ProcessService {
                 final String mimeTypeString = parts[0].replace("data:", "");
                 final MimeType mimeType = MimeTypeUtils.parseMimeType(mimeTypeString);
 
-                final var qr = invoiceQrCodeReader.scan(imageBytes);
-                final Invoice invoice = recognizeInvoice(qr, imageBytes, mimeType);
+                final RecognizedInvoice recognition = recognizeInvoice(imageBytes, mimeType);
+                final Invoice invoice = recognition.invoice();
 
                 final InvoiceResult result = checkInvoiceResult(invoice);
 
@@ -228,7 +229,7 @@ public class ProcessService {
                         key,
                         invoice.invoiceNumber,
                         invoice.invoiceDate,
-                        qr.numbers(),
+                        recognition.source(),
                         result,
                         uuid,
                         InvoiceProcessingStatus.PENDING_CONFIRMATION);
@@ -243,7 +244,7 @@ public class ProcessService {
                         key,
                         "",
                         "",
-                        List.of(),
+                        null,
                         InvoiceResult.ERROR_RECOGNITION,
                         uuid,
                         InvoiceProcessingStatus.FAILED);
@@ -272,7 +273,7 @@ public class ProcessService {
                             existingInvoice.key(),
                             existingInvoice.invoiceNumber(),
                             existingInvoice.invoiceDate(),
-                            existingInvoice.qrInvoiceNumbers(),
+                            null,
                             processingStatus == InvoiceProcessingStatus.FAILED
                                     ? InvoiceResult.ERROR_RECOGNITION
                                     : existingInvoice.result(),
@@ -345,8 +346,8 @@ public class ProcessService {
         final List<InvoiceDTO> data = userData.getData();
         updateInvoiceStatus(data, jsessionId, key, InvoiceProcessingStatus.RECOGNIZING);
         try {
-            final var qr = invoiceQrCodeReader.scan(imageBytes);
-            final Invoice invoice = recognizeInvoice(qr, imageBytes, mimeType);
+            final RecognizedInvoice recognition = recognizeInvoice(imageBytes, mimeType);
+            final Invoice invoice = recognition.invoice();
             final InvoiceResult result = checkInvoiceResult(invoice);
             InvoiceDTO updatedInvoice = null;
             synchronized (data) {
@@ -357,7 +358,7 @@ public class ProcessService {
                                 existingInvoice.key(),
                                 invoice.invoiceNumber,
                                 invoice.invoiceDate,
-                                qr.numbers(),
+                                recognition.source(),
                                 result,
                                 existingInvoice.imageUrl(),
                                 InvoiceProcessingStatus.PENDING_CONFIRMATION);
@@ -397,11 +398,12 @@ public class ProcessService {
         return MimeTypeUtils.parseMimeType("image/png");
     }
 
-    private Invoice recognizeInvoice(
-            final InvoiceQrCodeReader.Scan qr, final byte[] imageBytes, final MimeType mimeType) {
-        if (qr.invoice().isPresent()) {
-            final var result = qr.invoice().get();
-            return new Invoice(result.invoiceNumber(), result.invoiceDate());
+    private RecognizedInvoice recognizeInvoice(final byte[] imageBytes, final MimeType mimeType) {
+        final var qr = invoiceQrCodeReader.scan(imageBytes).invoice();
+        if (qr.isPresent()) {
+            final var result = qr.get();
+            return new RecognizedInvoice(
+                    new Invoice(result.invoiceNumber(), result.invoiceDate()), InvoiceRecognitionSource.QR_CODE);
         }
 
         try {
@@ -409,7 +411,8 @@ public class ProcessService {
             if (paddleXResult.isPresent()) {
                 final var result = paddleXResult.get();
                 log.info("invoice OCR completed with PaddleX");
-                return new Invoice(result.invoiceNumber(), result.invoiceDate());
+                return new RecognizedInvoice(
+                        new Invoice(result.invoiceNumber(), result.invoiceDate()), InvoiceRecognitionSource.OCR);
             }
             log.warn("PaddleX OCR did not find both the invoice number and date; using AI fallback");
         } catch (Exception e) {
@@ -419,9 +422,13 @@ public class ProcessService {
         final Resource resource = new ByteArrayResource(imageBytes);
         final UserMessage.Builder builder = UserMessage.builder().text(AI_PROMPT);
         builder.media(new Media(mimeType, resource));
-        final Invoice invoice = chatClient.prompt(new Prompt(builder.build())).call().entity(Invoice.class);
-        return invoice == null ? new Invoice(NA, NA) : invoice;
+        final Invoice result = chatClient.prompt(new Prompt(builder.build())).call().entity(Invoice.class);
+        final Invoice invoice = result == null ? new Invoice() : result;
+        final boolean complete = invoice.invoiceNumber.matches("[A-Z]{2}-[0-9]{8}") && !NA.equals(invoice.invoiceDate);
+        return new RecognizedInvoice(invoice, complete ? InvoiceRecognitionSource.AI : null);
     }
+
+    private record RecognizedInvoice(Invoice invoice, @Nullable InvoiceRecognitionSource source) {}
 
     public void deleteInvoice(final String key) {
         final VaadinServletRequest vaadinRequest = (VaadinServletRequest) VaadinService.getCurrentRequest();

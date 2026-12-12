@@ -10,16 +10,14 @@ import {
   FormLayout,
   FormRow,
   Icon,
+  MenuBar,
+  type MenuBarItem,
   TextFieldElement,
 } from '@vaadin/react-components';
 import { useState, useEffect, useRef, useCallback, useMemo, memo } from 'react';
 import { ProcessService } from 'Frontend/generated/endpoints';
 import InvoiceDTO from 'Frontend/generated/com/github/laplusijns/InvoiceDTO';
 import { useSignal } from '@vaadin/hilla-react-signals';
-import {
-  getInvoiceVerificationStatus,
-  type InvoiceVerificationStatus,
-} from 'Frontend/invoice-verification';
 import {
   filterInvoices,
   getInvoicePeriods,
@@ -28,6 +26,16 @@ import {
 import './result.css';
 
 type InvoiceProcessingStatus = '排隊中' | '辨識中' | '失敗' | '待確認';
+type InvoiceAction = MenuBarItem<{ action?: 'reprocess' | 'delete' }>;
+
+const compactResultsQuery = '(max-width: 767px)';
+
+const recognitionSourceLabels = {
+  QR_CODE: 'QR Code',
+  OCR: 'OCR',
+  AI: 'AI',
+  MANUAL: '手動輸入',
+};
 
 function getProcessingStatus(item: InvoiceDTO): InvoiceProcessingStatus {
   return (
@@ -99,7 +107,7 @@ const InvoiceForm = memo(function InvoiceForm({
   }, [invoiceNumber, period, onSubmit]);
 
   return (
-    <FormLayout maxColumns={3} style={{ alignSelf: 'center' }} autoResponsive>
+    <FormLayout maxColumns={3} autoResponsive>
       <FormRow>
         <TextField
           label="發票號碼(純數字)"
@@ -142,6 +150,9 @@ const InvoiceForm = memo(function InvoiceForm({
 
 export default function ResultView() {
   const [invoices, setInvoices] = useState<InvoiceDTO[]>([]);
+  const [compactResults, setCompactResults] = useState(() => window.matchMedia(compactResultsQuery).matches);
+  const [formOpened, setFormOpened] = useState<boolean | null>(null);
+  const [filtersOpened, setFiltersOpened] = useState(false);
   const [invoiceNumberFilter, setInvoiceNumberFilter] = useState('');
   const [periodFilter, setPeriodFilter] = useState('');
   const [winningFilter, setWinningFilter] = useState<InvoiceWinningFilter>('all');
@@ -167,6 +178,14 @@ export default function ResultView() {
     [invoices, invoiceNumberFilter, periodFilter, winningFilter],
   );
   const hasActiveFilters = Boolean(invoiceNumberFilter || periodFilter || winningFilter !== 'all');
+
+  useEffect(() => {
+    const media = window.matchMedia(compactResultsQuery);
+    const update = () => setCompactResults(media.matches);
+    media.addEventListener('change', update);
+    update();
+    return () => media.removeEventListener('change', update);
+  }, []);
 
   useEffect(() => {
     ProcessService.jsessionId().then((jsessionid: string) => {
@@ -207,21 +226,13 @@ export default function ResultView() {
     }
 
     return (
-      <img
-        src={'thumbnail/' + item.imageUrl}
-        alt="Invoice"
-        style={{ width: 60, height: 60, objectFit: 'cover', borderRadius: 4, cursor: 'pointer' }}
-        onClick={() => setSelectedPreview(item.imageUrl)}
-      />
-    );
-  }
-
-  function QrInvoiceNumbersRenderer({ item }: Readonly<{ item: InvoiceDTO }>) {
-    const qrInvoiceNumbers = item.qrInvoiceNumbers ?? [];
-    return qrInvoiceNumbers.length > 0 ? (
-      <span>{qrInvoiceNumbers.join(', ')}</span>
-    ) : (
-      <span aria-label="沒有 QR Code 發票號碼">—</span>
+      <button
+        type="button"
+        className="invoice-thumbnail"
+        aria-label="預覽發票圖片"
+        onClick={() => setSelectedPreview(item.imageUrl)}>
+        <img src={'thumbnail/' + item.imageUrl} alt="" />
+      </button>
     );
   }
 
@@ -241,19 +252,81 @@ export default function ResultView() {
     );
   }
 
-  function VerificationRenderer({ item }: Readonly<{ item: InvoiceDTO }>) {
-    if (getProcessingStatus(item) !== '待確認') {
-      return <span aria-label="尚無比對結果">—</span>;
+  function RecognitionSourceRenderer({ item }: Readonly<{ item: InvoiceDTO }>) {
+    const source = item.recognitionSource && recognitionSourceLabels[item.recognitionSource];
+    return source ? <span>{source}</span> : <span aria-label="沒有辨識來源">—</span>;
+  }
+
+  function CompactInvoiceRenderer({ item }: Readonly<{ item: InvoiceDTO }>) {
+    return (
+      <>
+        <div>{item.invoiceNumber || '—'}</div>
+        <div className="invoice-row-detail">
+          {item.imageUrl && <ImageRenderer item={item} />}
+          <span>{item.invoiceDate || '—'}</span>
+        </div>
+      </>
+    );
+  }
+
+  function CompactResultRenderer({ item }: Readonly<{ item: InvoiceDTO }>) {
+    return getProcessingStatus(item) === '待確認' ? (
+      <>
+        <div>{item.result || '—'}</div>
+        <div className="invoice-row-detail">
+          <RecognitionSourceRenderer item={item} />
+        </div>
+      </>
+    ) : (
+      <ProcessingStatusRenderer item={item} />
+    );
+  }
+
+  async function reprocessInvoice(key: string) {
+    setReprocessingKeys((previous) => new Set(previous).add(key));
+    try {
+      const accepted = await ProcessService.reprocess(key);
+      Notification.show(accepted ? '已加入重新辨識' : '找不到原始發票圖片', {
+        duration: 2000,
+        theme: accepted ? 'success' : 'warning',
+        position: 'top-center',
+      });
+    } catch (error) {
+      console.error(error);
+      Notification.show('無法重新辨識', {
+        duration: 2000,
+        theme: 'error',
+        position: 'top-center',
+      });
+    } finally {
+      setReprocessingKeys((previous) => {
+        const next = new Set(previous);
+        next.delete(key);
+        return next;
+      });
     }
+  }
 
-    const status = getInvoiceVerificationStatus(item.invoiceNumber, item.qrInvoiceNumbers);
-    const colors: Record<InvoiceVerificationStatus, string> = {
-      通過: 'var(--lumo-success-text-color, #147d36)',
-      可疑: 'var(--lumo-error-text-color, #b42318)',
-      '無 QR': 'var(--lumo-secondary-text-color, #667085)',
-    };
-
-    return <strong style={{ color: colors[status] }}>{status}</strong>;
+  async function deleteInvoice(item: InvoiceDTO) {
+    if (!confirm(`確定要刪除發票 ${item.invoiceNumber} 嗎？`)) {
+      return;
+    }
+    try {
+      await ProcessService.deleteInvoice(item.key);
+      setInvoices((previous) => previous.filter((invoice) => invoice.key !== item.key));
+      Notification.show('成功移除', {
+        duration: 2000,
+        theme: 'success',
+        position: 'top-center',
+      });
+    } catch (error) {
+      console.error('刪除失敗', error);
+      Notification.show('刪除失敗', {
+        duration: 5000,
+        theme: 'error',
+        position: 'top-center',
+      });
+    }
   }
 
   function ActionRenderer({ item }: Readonly<{ item: InvoiceDTO }>) {
@@ -262,118 +335,119 @@ export default function ResultView() {
     const isProcessing = processingStatus === '排隊中' || processingStatus === '辨識中';
 
     return (
-      <div className="flex gap-s p-0 m-0">
-        <Button
-          theme="primary"
-          disabled={isReprocessing || isProcessing || !item.imageUrl}
-          className="p-0 m-0"
-          onClick={async () => {
-            setReprocessingKeys((previous) => new Set(previous).add(item.key));
-            try {
-              const accepted = await ProcessService.reprocess(item.key);
-              Notification.show(accepted ? '已加入重新辨識' : '找不到原始發票圖片', {
-                duration: 2000,
-                theme: accepted ? 'success' : 'warning',
-                position: 'top-center',
-              });
-            } catch (error) {
-              console.error(error);
-              Notification.show('無法重新辨識', {
-                duration: 2000,
-                theme: 'error',
-                position: 'top-center',
-              });
-            } finally {
-              setReprocessingKeys((previous) => {
-                const next = new Set(previous);
-                next.delete(item.key);
-                return next;
-              });
-            }
-          }}>
-          {isReprocessing ? '送出中…' : isProcessing ? '辨識處理中' : '重新辨識'}
-        </Button>
-        <Button
-          theme="error primary"
-          className="p-0 m-0"
-          onClick={async () => {
-            if (!confirm(`確定要刪除發票 ${item.invoiceNumber} 嗎？`)) {
-              return;
-            }
-            try {
-              await ProcessService.deleteInvoice(item.key);
-              setInvoices((previous) => previous.filter((invoice) => invoice.key !== item.key));
-              Notification.show('成功移除', {
-                duration: 2000,
-                theme: 'success',
-                position: 'top-center',
-              });
-            } catch (error) {
-              console.error('刪除失敗', error);
-              Notification.show('刪除失敗', {
-                duration: 5000,
-                theme: 'error',
-                position: 'top-center',
-              });
-            }
-          }}>
-          刪除
-        </Button>
-      </div>
+      <MenuBar<InvoiceAction>
+        className="invoice-actions"
+        theme="small dropdown-indicators"
+        items={[
+          {
+            text: '操作',
+            children: [
+              {
+                action: 'reprocess',
+                text: isReprocessing ? '送出中…' : '重新辨識',
+                disabled: isReprocessing || isProcessing || !item.imageUrl,
+              },
+              { action: 'delete', text: '刪除' },
+            ],
+          },
+        ]}
+        onItemSelected={({ detail: { value } }) => {
+          if (value.action === 'reprocess') void reprocessInvoice(item.key);
+          if (value.action === 'delete') void deleteInvoice(item);
+        }}
+      />
     );
   }
 
   return (
-    <div className="flex flex-col h-full items-center justify-center text-center box-border w-full">
-      <InvoiceForm onSubmit={handleSubmit} />
-      <h2 className="mb-m">發票結果列表</h2>
-      <div className="invoice-filters" role="search" aria-label="發票列表篩選">
-        <TextField
-          label="發票號碼"
-          placeholder="輸入部分號碼"
-          value={invoiceNumberFilter}
-          clearButtonVisible
-          onValueChanged={(event) => setInvoiceNumberFilter(event.detail.value)}
-        />
-        <Select
-          label="期別"
-          items={periodFilterItems}
-          value={periodFilter}
-          onValueChanged={(event) => setPeriodFilter(event.detail.value)}
-        />
-        <Select
-          label="中獎狀態"
-          items={[
-            { label: '全部狀態', value: 'all' },
-            { label: '中獎', value: 'won' },
-            { label: '未中獎', value: 'not-won' },
-            { label: '尚未判定', value: 'undetermined' },
-          ]}
-          value={winningFilter}
-          onValueChanged={(event) => setWinningFilter(event.detail.value as InvoiceWinningFilter)}
-        />
-        <Button
-          disabled={!hasActiveFilters}
-          onClick={() => {
-            setInvoiceNumberFilter('');
-            setPeriodFilter('');
-            setWinningFilter('all');
-          }}>
-          清除篩選
-        </Button>
+    <section className="invoice-results" aria-labelledby="invoice-results-title">
+      <div className="invoice-results-toolbar">
+        <h2 id="invoice-results-title">發票結果列表</h2>
+        <div className="invoice-panel-controls">
+          <Button
+            theme="small"
+            aria-expanded={formOpened === true}
+            aria-controls="invoice-entry-panel"
+            onClick={() => setFormOpened((opened) => !opened)}>
+            <span className="invoice-disclosure-icon" aria-hidden="true" />
+            手動輸入
+          </Button>
+          <Button
+            theme="small"
+            aria-expanded={filtersOpened}
+            aria-controls="invoice-filters-panel"
+            onClick={() => setFiltersOpened((opened) => !opened)}>
+            <span className="invoice-disclosure-icon" aria-hidden="true" />
+            {hasActiveFilters ? '篩選中' : '篩選'}
+          </Button>
+        </div>
+        <div className="invoice-filter-summary" role="status">
+          顯示 {filteredInvoices.length} 筆，共 {invoices.length} 筆
+        </div>
       </div>
-      <div className="invoice-filter-summary" role="status" aria-live="polite">
-        顯示 {filteredInvoices.length} 筆，共 {invoices.length} 筆
+      <div id="invoice-entry-panel" className="invoice-panel" hidden={!formOpened}>
+        {formOpened !== null && <InvoiceForm onSubmit={handleSubmit} />}
       </div>
-      <Grid items={filteredInvoices} className="w-full" theme="row-stripes wrap-cell-content compact">
-        <GridColumn header="操作" renderer={ActionRenderer} autoWidth flexGrow={0} />
-        <GridColumn header="圖片" path="imageUrl" renderer={ImageRenderer} flexGrow={0} autoWidth />
-        <GridColumn header="狀態" renderer={ProcessingStatusRenderer} autoWidth flexGrow={0} />
-        <GridColumn header="發票號碼" path="invoiceNumber" autoWidth flexGrow={2} />
-        <GridColumn header="QR Code 發票號碼" renderer={QrInvoiceNumbersRenderer} autoWidth flexGrow={2} />
-        <GridColumn header="發票號碼 / QR 比對" renderer={VerificationRenderer} autoWidth flexGrow={1} />
-        <GridColumn header="發票日期" path="invoiceDate" />
-        <GridColumn header="結果" path="result" autoWidth flexGrow={2} />
+      <div id="invoice-filters-panel" className="invoice-panel" hidden={!filtersOpened}>
+        <div className="invoice-filters" role="search" aria-label="發票列表篩選">
+          <TextField
+            label="發票號碼"
+            placeholder="輸入部分號碼"
+            value={invoiceNumberFilter}
+            clearButtonVisible
+            onValueChanged={(event) => setInvoiceNumberFilter(event.detail.value)}
+          />
+          <Select
+            label="期別"
+            placeholder="全部期別"
+            items={periodFilterItems}
+            value={periodFilter}
+            onValueChanged={(event) => setPeriodFilter(event.detail.value)}
+          />
+          <Select
+            label="中獎狀態"
+            items={[
+              { label: '全部狀態', value: 'all' },
+              { label: '中獎', value: 'won' },
+              { label: '未中獎', value: 'not-won' },
+              { label: '尚未判定', value: 'undetermined' },
+            ]}
+            value={winningFilter}
+            onValueChanged={(event) => setWinningFilter(event.detail.value as InvoiceWinningFilter)}
+          />
+          <Button
+            disabled={!hasActiveFilters}
+            onClick={() => {
+              setInvoiceNumberFilter('');
+              setPeriodFilter('');
+              setWinningFilter('all');
+            }}>
+            清除篩選
+          </Button>
+        </div>
+      </div>
+      <Grid items={filteredInvoices} className="invoice-grid" theme="row-stripes wrap-cell-content compact">
+        <GridColumn
+          header="發票"
+          renderer={CompactInvoiceRenderer}
+          hidden={!compactResults}
+          width="7rem"
+          flexGrow={2}
+        />
+        <GridColumn
+          header="辨識／結果"
+          renderer={CompactResultRenderer}
+          hidden={!compactResults}
+          width="5.75rem"
+          flexGrow={1}
+        />
+        <GridColumn header="操作" renderer={ActionRenderer} width="5rem" flexGrow={0} />
+        <GridColumn header="圖片" renderer={ImageRenderer} flexGrow={0} autoWidth hidden={compactResults} />
+        <GridColumn header="狀態" renderer={ProcessingStatusRenderer} autoWidth flexGrow={0} hidden={compactResults} />
+        <GridColumn header="發票號碼" path="invoiceNumber" width="8rem" flexGrow={1} hidden={compactResults} />
+        <GridColumn header="辨識來源" renderer={RecognitionSourceRenderer} autoWidth flexGrow={0} hidden={compactResults} />
+        <GridColumn header="發票日期" path="invoiceDate" width="8rem" flexGrow={1} hidden={compactResults} />
+        <GridColumn header="結果" path="result" width="7rem" flexGrow={2} hidden={compactResults} />
       </Grid>
       {selectedPreview && (
         <Dialog
@@ -398,6 +472,6 @@ export default function ResultView() {
           />
         </Dialog>
       )}
-    </div>
+    </section>
   );
 }

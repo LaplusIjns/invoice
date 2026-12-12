@@ -1,11 +1,103 @@
+.invoice-results {
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  height: 100%;
+  min-width: 0;
+  gap: var(--lumo-space-xs);
+  padding: var(--lumo-space-xs) var(--lumo-space-s);
+}
+
+.invoice-results-toolbar,
+.invoice-panel-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--lumo-space-xs) var(--lumo-space-s);
+}
+
+.invoice-results-toolbar h2 {
+  margin: 0;
+  font-size: var(--lumo-font-size-l);
+}
+
+.invoice-panel-controls vaadin-button {
+  margin: 0;
+}
+
+.invoice-disclosure-icon {
+  display: inline-block;
+  width: 0.4em;
+  height: 0.4em;
+  margin-inline-end: 0.6em;
+  border: solid currentColor;
+  border-width: 0 1px 1px 0;
+  transform: translateY(-0.15em) rotate(45deg);
+}
+
+[aria-expanded='true'] .invoice-disclosure-icon {
+  transform: rotate(225deg);
+}
+
+.invoice-panel {
+  padding: 0 var(--lumo-space-xs) var(--lumo-space-xs);
+}
+
+.invoice-grid {
+  flex: 1 1 0;
+  width: 100%;
+  min-height: 12rem;
+  --vaadin-grid-cell-padding: 0.2rem 0.45rem;
+}
+
+.invoice-actions {
+  width: 100%;
+}
+
+.invoice-actions vaadin-menu-bar-button {
+  border-radius: 999px;
+  min-width: 0;
+  padding-inline: 0.4rem;
+}
+
+.invoice-thumbnail {
+  display: block;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.invoice-thumbnail img {
+  display: block;
+  width: 2rem;
+  height: 2rem;
+  border-radius: inherit;
+  object-fit: cover;
+}
+
+.invoice-row-detail {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+  color: var(--lumo-secondary-text-color);
+  font-size: var(--lumo-font-size-xs);
+  line-height: 1.25;
+}
+
+.invoice-row-detail .invoice-thumbnail img {
+  width: 1.5rem;
+  height: 1.5rem;
+}
+
 .invoice-status {
   display: inline-flex;
   align-items: center;
-  min-width: 4.5rem;
   justify-content: center;
   border-radius: 999px;
-  padding: 0.2rem 0.65rem;
-  font-size: var(--lumo-font-size-s);
+  padding: 0.1rem 0.4rem;
+  font-size: var(--lumo-font-size-xs);
   font-weight: 700;
   line-height: 1.4;
   white-space: nowrap;
@@ -13,26 +105,39 @@
 
 .invoice-filters {
   display: grid;
-  grid-template-columns: minmax(12rem, 2fr) repeat(2, minmax(10rem, 1fr)) auto;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
   align-items: end;
-  gap: var(--lumo-space-m);
-  width: 100%;
-  margin-bottom: var(--lumo-space-xs);
-  text-align: left;
+  gap: var(--lumo-space-xs) var(--lumo-space-s);
+}
+
+.invoice-filters vaadin-button {
+  justify-self: start;
+}
+
+@media (max-width: 767px) {
+  .invoice-results {
+    padding-inline: var(--lumo-space-xs);
+  }
+
+  .invoice-results-toolbar,
+  .invoice-panel-controls {
+    column-gap: var(--lumo-space-xs);
+  }
+
+  .invoice-results-toolbar h2,
+  .invoice-grid {
+    font-size: var(--lumo-font-size-s);
+  }
+
+  .invoice-filters {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 .invoice-filter-summary {
-  align-self: flex-start;
-  margin-bottom: var(--lumo-space-s);
+  margin-inline-start: auto;
   color: var(--lumo-secondary-text-color);
-  font-size: var(--lumo-font-size-s);
-}
-
-@media (max-width: 50rem) {
-  .invoice-filters {
-    grid-template-columns: 1fr;
-    gap: var(--lumo-space-xs);
-  }
+  font-size: var(--lumo-font-size-xs);
 }
 
 .invoice-status--queued {
