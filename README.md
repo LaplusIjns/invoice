@@ -14,8 +14,46 @@ Maven project.
 
 ## Invoice OCR
 
-Invoice images are sent to PaddleX first. Start a PaddleX general OCR serving
-pipeline on port `16601`:
+### OCR 辨識流程
+
+```mermaid
+flowchart TD
+    capture["拍攝發票，依相機畫面裁切成 PNG"] --> preview["暫存拍照預覽"]
+    preview -->|刪除預覽| discard["捨棄照片"]
+    preview -->|等待 5 秒、再次拍照或切換頁面| upload["前端依序上傳 Base64 影像"]
+    upload -->|上傳失敗| uploadError["顯示上傳失敗通知"]
+    upload -->|上傳成功| queued["後端加入 OCR 佇列，狀態為排隊中"]
+
+    queued --> worker["單一背景工作執行緒取件，狀態為辨識中"]
+    queued -->|入列失敗| failed["更新狀態為失敗"]
+    worker --> input{"首次辨識？"}
+    input -->|是| prepare["解碼 Base64，快取原圖並嘗試產生縮圖"]
+    input -->|重新辨識| paddle
+    prepare --> paddle["呼叫 PaddleX OCR，讀取 rec_texts<br/>擷取發票號碼並轉換為民國雙月期別"]
+    paddle --> valid{"取得有效號碼及期別？"}
+    valid -->|是| qr
+    valid -->|缺少欄位、服務異常或逾時| ai["以原圖呼叫多模態 AI<br/>將 JSON 轉為號碼及期別，空回應使用 N/A"]
+    ai --> qr["以 ZXing 掃描原圖的 QR Code<br/>擷取並去重發票號碼"]
+    qr --> prize["用 OCR 期別及號碼末 8 碼<br/>依財政部 RSS 中獎號碼快照對獎"]
+    prize --> pending["儲存發票號碼、期別、QR 號碼及對獎結果<br/>更新狀態為待確認"]
+    worker -.->|辨識工作發生例外，例如 AI 呼叫失敗| failed
+
+    pending --> results["結果頁透過工作階段訂閱更新列表"]
+    failed --> results
+    results -->|待確認| verify{"比對 OCR 號碼與 QR 號碼"}
+    verify -->|所有 QR 號碼均與 OCR 一致| passed["通過"]
+    verify -->|至少一個 QR 號碼與 OCR 不符| suspicious["可疑"]
+    verify -->|未取得 QR 號碼| noQr["無 QR"]
+    results -->|選擇重新辨識| retry{"快取中有原圖？"}
+    retry -->|有，沿用同一筆紀錄| queued
+    retry -->|無| missing["顯示找不到原始發票圖片"]
+```
+
+結果頁先載入目前工作階段的紀錄，再透過訂閱接收「排隊中」、「辨識中」及最終狀態。AI 回傳 `N/A` 欄位時，流程仍會掃描 QR Code，並將辨識欄位交給對獎服務處理。
+
+### PaddleX setup
+
+Start a PaddleX general OCR serving pipeline on port `16601`:
 
 ```shell
 paddlex --install serving
@@ -24,7 +62,7 @@ paddlex --serve --pipeline OCR --host 127.0.0.1 --port 16601
 
 The application calls `POST http://127.0.0.1:16601/ocr`. If the service is
 unavailable, times out, or does not return both a valid invoice number and
-date, the existing multimodal AI OCR is used as a fallback.
+invoice period, multimodal AI OCR is used as a fallback.
 
 The connection can be changed with environment variables:
 
