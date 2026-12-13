@@ -1,0 +1,7 @@
+.invoice-mobile-nav {
+  flex-wrap: wrap;
+}
+
+.invoice-mobile-nav vaadin-side-nav-item::part(link) {
+  padding-inline: 0.625rem;
+}

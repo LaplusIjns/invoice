@@ -1,5 +1,6 @@
 package com.github.laplusijns;
 
+import com.vaadin.flow.component.dependency.NpmPackage;
 import com.vaadin.flow.server.VaadinService;
 import com.vaadin.flow.server.VaadinServletRequest;
 import com.vaadin.flow.server.auth.AnonymousAllowed;
@@ -40,6 +41,7 @@ import reactor.core.publisher.Sinks.EmitResult;
 
 @Endpoint
 @AnonymousAllowed
+@NpmPackage(value = "zxing-wasm", version = "3.1.9")
 public class ProcessService {
 
     private final ChatClient chatClient;
@@ -130,6 +132,15 @@ public class ProcessService {
 
     public @NonNull List<@NonNull String> invoicePeriods() {
         return invoiceService.invoicePeriods();
+    }
+
+    public @Nullable InvoiceScanResult checkScannedInvoice(@NonNull final String qrText) {
+        return InvoiceQrCodeReader.extractInvoice(qrText)
+                .map(invoice -> new InvoiceScanResult(
+                        invoice.invoiceNumber(),
+                        invoice.invoiceDate(),
+                        checkInvoiceResult(invoice.invoiceNumber(), invoice.invoiceDate())))
+                .orElse(null);
     }
 
     public void process2(
@@ -305,7 +316,7 @@ public class ProcessService {
 
     private void completeRecognition(
             final RecognitionJob job, final Invoice invoice, @Nullable final InvoiceRecognitionSource source) {
-        final InvoiceResult result = checkInvoiceResult(invoice);
+        final InvoiceResult result = checkInvoiceResult(invoice.invoiceNumber, invoice.invoiceDate);
         synchronized (job.data) {
             final int index = findInvoiceIndex(job.data, job.key);
             if (index < 0) {
@@ -356,11 +367,10 @@ public class ProcessService {
 
     private record RecognitionJob(List<InvoiceDTO> data, String sessionId, String key, String imageId) {}
 
-    private InvoiceResult checkInvoiceResult(final Invoice invoice) {
-        final int separatorIndex = invoice.invoiceNumber.indexOf('-');
-        final String invoiceDigits =
-                separatorIndex >= 0 ? invoice.invoiceNumber.substring(separatorIndex + 1) : "";
-        return invoiceService.checkInvoice(invoice.invoiceDate, invoiceDigits);
+    private InvoiceResult checkInvoiceResult(final String invoiceNumber, final String invoiceDate) {
+        final int separatorIndex = invoiceNumber.indexOf('-');
+        final String invoiceDigits = separatorIndex >= 0 ? invoiceNumber.substring(separatorIndex + 1) : "";
+        return invoiceService.checkInvoice(invoiceDate, invoiceDigits);
     }
 
     private MimeType detectMimeType(final byte[] imageBytes) {

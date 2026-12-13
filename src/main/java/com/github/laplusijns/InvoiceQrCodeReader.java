@@ -71,7 +71,7 @@ class InvoiceQrCodeReader {
         for (final String payload : payloads) {
             parse(payload).ifPresent(code -> {
                 numbers.add(code.number());
-                code.period().ifPresent(period -> invoices.add(new InvoiceOcrResult(code.number(), period)));
+                code.invoice().ifPresent(invoices::add);
             });
         }
         return new Scan(List.copyOf(numbers), invoices.size() == 1 ? Optional.of(invoices.getFirst()) : Optional.empty());
@@ -121,7 +121,15 @@ class InvoiceQrCodeReader {
         return parse(qrText).map(QrData::number);
     }
 
-    private record QrData(String number, Optional<String> period) {}
+    static Optional<InvoiceOcrResult> extractInvoice(final String qrText) {
+        return parse(qrText).flatMap(QrData::invoice);
+    }
+
+    private record QrData(String number, Optional<String> period) {
+        Optional<InvoiceOcrResult> invoice() {
+            return period.map(value -> new InvoiceOcrResult(number, value));
+        }
+    }
 
     private static Optional<QrData> parse(final String qrText) {
         if (qrText == null || qrText.isBlank()) {

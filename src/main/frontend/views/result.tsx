@@ -48,7 +48,7 @@ function getProcessingStatus(item: InvoiceDTO): InvoiceProcessingStatus {
 }
 
 export const config: ViewConfig = {
-  menu: { order: 1, icon: 'line-awesome/svg/money-bill-solid.svg' },
+  menu: { order: 2, icon: 'line-awesome/svg/money-bill-solid.svg' },
   title: '結果',
 };
 

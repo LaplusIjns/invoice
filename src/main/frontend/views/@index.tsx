@@ -186,13 +186,23 @@ export default function CameraView() {
 
   // 開啟攝像頭
   useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+
+    let stopped = false;
+    let stream: MediaStream | undefined;
     const startCamera = async () => {
       try {
-        const stream = await navigator.mediaDevices.getUserMedia({
+        stream = await navigator.mediaDevices.getUserMedia({
           video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } },
         });
-        if (videoRef.current) videoRef.current.srcObject = stream;
+        if (stopped) {
+          stream.getTracks().forEach((track) => track.stop());
+          return;
+        }
+        video.srcObject = stream;
       } catch (err) {
+        if (stopped) return;
         console.error('無法開啟攝像頭', err);
         Notification.show('無法開啟攝像頭', {
           duration: 5000,
@@ -202,13 +212,11 @@ export default function CameraView() {
       }
     };
 
-    startCamera();
+    void startCamera();
 
     return () => {
-      if (videoRef.current?.srcObject) {
-        const tracks = (videoRef.current.srcObject as MediaStream).getTracks();
-        tracks.forEach((track) => track.stop());
-      }
+      stopped = true;
+      stream?.getTracks().forEach((track) => track.stop());
     };
   }, []);
 

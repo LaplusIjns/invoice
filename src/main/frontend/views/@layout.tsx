@@ -14,6 +14,7 @@ import {
 import { Suspense, useEffect, useState, useRef, type RefObject } from 'react';
 import { Outlet, useLocation, useNavigate } from 'react-router';
 import { ProcessService } from 'Frontend/generated/endpoints';
+import './layout.css';
 
 export type InvoiceLayoutContext = {
   clearCameraCache: RefObject<((clearInvoices: () => Promise<void>) => Promise<void>) | null>;
@@ -102,16 +103,19 @@ export default function MainLayout() {
   return (
     <AppLayout primarySection="drawer">
       {isMobile ? (
-        <HorizontalLayout slot="navbar touch-optimized" className="flex-row" style={{ width: '100%' }}>
-          {createMenuItems().map(({ to, title, icon }) => (
-            <SideNav onNavigate={({ path }) => navigate(path!)} location={location}>
-              <SideNavItem path={to} key={to}>
-                {icon ? <Icon src={icon} slot="prefix"></Icon> : <></>}
-                {title}
-              </SideNavItem>
+        <HorizontalLayout
+          slot="navbar touch-optimized"
+          className="flex-row invoice-mobile-nav"
+          style={{ width: '100%' }}>
+          {createMenuItems().map(({ to, title }) => (
+            <SideNav key={to} onNavigate={({ path }) => navigate(path!)} location={location}>
+              <SideNavItem path={to}>{title}</SideNavItem>
             </SideNav>
           ))}
-          <Button theme="contrast" onClick={toggleDarkMode}>
+          <Button
+            theme="contrast icon"
+            aria-label={darkModeSignal.value ? '切換到明亮模式' : '切換到黑暗模式'}
+            onClick={toggleDarkMode}>
             <Icon src={darkModeSignal.value ? 'line-awesome/svg/sun-solid.svg' : 'line-awesome/svg/moon-solid.svg'} />
           </Button>
           {clearButton}

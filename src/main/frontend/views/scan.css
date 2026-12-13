@@ -1,0 +1,73 @@
+.invoice-scan {
+  position: relative;
+  height: calc(100dvh - var(--vaadin-app-layout-navbar-offset-top, 0px) - var(--vaadin-app-layout-navbar-offset-bottom, 0px));
+  background: #080808;
+  color: white;
+}
+
+.invoice-scan video {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.invoice-scan__instructions {
+  position: absolute;
+  inset: auto 1rem max(1rem, env(safe-area-inset-bottom));
+  width: fit-content;
+  max-width: calc(100% - 2rem);
+  margin-inline: auto;
+  padding: 0.65rem 1rem;
+  border-radius: 0.75rem;
+  background: #151515;
+  text-align: center;
+}
+
+.invoice-scan__instructions p,
+.invoice-scan-result p {
+  margin: 0;
+}
+
+.invoice-scan__instructions vaadin-button {
+  margin-top: 0.5rem;
+}
+
+.invoice-scan-result {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(0.4rem, 2vh, 1.25rem);
+  padding: 1rem;
+  background: #000;
+  color: white;
+  text-align: center;
+  line-height: 1.2;
+}
+
+.invoice-scan-result__period {
+  font-size: clamp(1.35rem, 5vw, 2.5rem);
+}
+
+.invoice-scan-result__number {
+  font-size: clamp(2rem, 8vw, 4rem);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.invoice-scan-result__outcome {
+  font-size: clamp(2.4rem, 10vw, 6rem);
+  font-weight: 800;
+}
+
+.invoice-scan-result--won .invoice-scan-result__outcome {
+  color: #ffd45e;
+}
+
+.invoice-scan-result--undetermined .invoice-scan-result__outcome {
+  font-size: clamp(1.45rem, 6vw, 3.5rem);
+}

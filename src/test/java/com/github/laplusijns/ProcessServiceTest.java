@@ -7,7 +7,9 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 import java.awt.image.BufferedImage;
@@ -30,6 +32,28 @@ class ProcessServiceTest {
 
     private static final String SESSION = "queue-test";
     private static final String PERIOD = "115年05-06月";
+
+    @Test
+    void liveScanChecksOnlyTheInvoiceMainCodeWithoutSavingIt() {
+        final var prizes = mock(InvoiceService.class);
+        when(prizes.checkInvoice(PERIOD, "12345678")).thenReturn(InvoiceResult.SIXTH_PRIZE);
+        final var userCache = mock(UserCache.class);
+        final var service = new ProcessService(
+                mock(ChatClient.class), prizes, new ImageCache(), new InvoiceChannels(), userCache,
+                mock(PaddleXOcrClient.class), new InvoiceQrCodeReader());
+        try {
+            assertThat(service.checkScannedInvoice("**AB123456781150501:商品明細")).isNull();
+            assertThat(service.checkScannedInvoice("AB123456781150531")).isEqualTo(
+                    new InvoiceScanResult("AB-12345678", PERIOD, InvoiceResult.SIXTH_PRIZE));
+            assertThat(service.checkScannedInvoice("AB1234567820260531")).isEqualTo(
+                    new InvoiceScanResult("AB-12345678", PERIOD, InvoiceResult.SIXTH_PRIZE));
+            assertThat(service.checkScannedInvoice("AB123456781150532")).isNull();
+            verify(prizes, times(2)).checkInvoice(PERIOD, "12345678");
+            verifyNoMoreInteractions(prizes, userCache);
+        } finally {
+            service.stopWorkers();
+        }
+    }
 
     @Test
     void clearingInvoicesRemovesSessionImagesAndDiscardsPendingRecognition() throws Exception {
