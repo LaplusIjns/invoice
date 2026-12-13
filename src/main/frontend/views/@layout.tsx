@@ -12,7 +12,7 @@ import {
   HorizontalLayout,
 } from '@vaadin/react-components';
 import { Suspense, useEffect, useState, useRef, type RefObject } from 'react';
-import { Outlet, useLocation, useNavigate } from 'react-router';
+import { Outlet, useLocation, useMatch, useNavigate } from 'react-router';
 import { ProcessService } from 'Frontend/generated/endpoints';
 import { closeScanSound, enableScanSound } from 'Frontend/scan-sound';
 import './layout.css';
@@ -39,6 +39,7 @@ export default function MainLayout() {
   const currentTitle = useViewConfig()?.title;
   const navigate = useNavigate();
   const location = useLocation();
+  const isScanPage = useMatch(SCAN_PATH) !== null;
   const [isMobile, setIsMobile] = useState(false);
   const [clearingInvoices, setClearingInvoices] = useState(false);
   const appLayoutRef = useRef<AppLayoutElement>(null);
@@ -70,7 +71,7 @@ export default function MainLayout() {
     }
   }, [appLayoutRef.current]);
 
-  useEffect(() => (location.pathname === SCAN_PATH ? closeScanSound : undefined), [location.pathname]);
+  useEffect(() => (isScanPage ? closeScanSound : undefined), [isScanPage]);
 
   function navigateFromMenu({ path }: { path?: string | null }) {
     if (!path) return;

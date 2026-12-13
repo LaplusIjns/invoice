@@ -33,6 +33,12 @@
   margin-top: 0.5rem;
 }
 
+.invoice-scan__instructions .invoice-scan__sound-hint {
+  margin-top: 0.25rem;
+  color: #ddd;
+  font-size: 0.875rem;
+}
+
 .invoice-scan-result {
   --invoice-scan-result-highlight: #ffd45e;
   position: fixed;
@@ -54,9 +60,12 @@
   gap: clamp(0.4rem, 2vh, 1.25rem);
   max-width: 100%;
   padding: clamp(0.75rem, 4vw, 2.5rem);
+  overflow-wrap: anywhere;
+}
+
+.invoice-scan-result:not(.invoice-scan-result--not-won) .invoice-scan-result__text {
   border: 4px solid var(--invoice-scan-result-highlight);
   border-radius: 1rem;
-  overflow-wrap: anywhere;
 }
 
 .invoice-scan-result__period {

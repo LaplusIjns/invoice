@@ -35,16 +35,26 @@ export default function ScanView() {
   const [message, setMessage] = useState('正在啟動相機…');
   const [error, setError] = useState('');
   const [result, setResult] = useState<InvoiceScanResult>();
-  const [audio, setAudio] = useState(getScanAudioContext);
-  const [soundReady, setSoundReady] = useState(audio?.state === 'running');
+  const [soundReady, setSoundReady] = useState(() => getScanAudioContext()?.state === 'running');
 
   useEffect(() => {
+    const audio = enableScanSound();
     if (!audio) return;
+
     const updateSoundReady = () => setSoundReady(audio.state === 'running');
+    const resumeOnInteraction = () => {
+      if (audio.state !== 'running') enableScanSound();
+    };
     audio.addEventListener('statechange', updateSoundReady);
+    document.addEventListener('click', resumeOnInteraction, true);
+    document.addEventListener('keydown', resumeOnInteraction, true);
     updateSoundReady();
-    return () => audio.removeEventListener('statechange', updateSoundReady);
-  }, [audio]);
+    return () => {
+      audio.removeEventListener('statechange', updateSoundReady);
+      document.removeEventListener('click', resumeOnInteraction, true);
+      document.removeEventListener('keydown', resumeOnInteraction, true);
+    };
+  }, []);
 
   useEffect(() => {
     const video = videoRef.current!;
@@ -183,7 +193,7 @@ export default function ScanView() {
       <div className="invoice-scan__instructions">
         <p role="status">{error || message}</p>
         {!error && !soundReady && typeof AudioContext !== 'undefined' && (
-          <Button onClick={() => setAudio(enableScanSound())}>開啟提示音</Button>
+          <p className="invoice-scan__sound-hint">點一下畫面即可啟用提示音</p>
         )}
         {error && (
           <Button
