@@ -14,6 +14,7 @@ import {
 import { Suspense, useEffect, useState, useRef, type RefObject } from 'react';
 import { Outlet, useLocation, useNavigate } from 'react-router';
 import { ProcessService } from 'Frontend/generated/endpoints';
+import { closeScanSound, enableScanSound } from 'Frontend/scan-sound';
 import './layout.css';
 
 export type InvoiceLayoutContext = {
@@ -24,6 +25,7 @@ export type InvoiceLayoutContext = {
 const documentTitleSignal = signal('');
 const savedTheme = localStorage.getItem('darkMode');
 const darkModeSignal = signal(savedTheme === 'true');
+const SCAN_PATH = '/scan';
 effect(() => {
   document.title = documentTitleSignal.value;
   document.documentElement.setAttribute('theme', darkModeSignal.value ? 'dark' : 'light');
@@ -68,6 +70,15 @@ export default function MainLayout() {
     }
   }, [appLayoutRef.current]);
 
+  useEffect(() => (location.pathname === SCAN_PATH ? closeScanSound : undefined), [location.pathname]);
+
+  function navigateFromMenu({ path }: { path?: string | null }) {
+    if (!path) return;
+    // Unlock Web Audio while the navigation click still counts as a user gesture.
+    if (path === SCAN_PATH) enableScanSound();
+    void navigate(path);
+  }
+
   const toggleDarkMode = () => {
     darkModeSignal.value = !darkModeSignal.value;
   };
@@ -108,7 +119,7 @@ export default function MainLayout() {
           className="flex-row invoice-mobile-nav"
           style={{ width: '100%' }}>
           {createMenuItems().map(({ to, title }) => (
-            <SideNav key={to} onNavigate={({ path }) => navigate(path!)} location={location}>
+            <SideNav key={to} onNavigate={navigateFromMenu} location={location}>
               <SideNavItem path={to}>{title}</SideNavItem>
             </SideNav>
           ))}
@@ -131,7 +142,7 @@ export default function MainLayout() {
                 />
                 {darkModeSignal.value ? '明亮模式' : '黑暗模式'}
               </Button>
-              <SideNav onNavigate={({ path }) => navigate(path!)} location={location}>
+              <SideNav onNavigate={navigateFromMenu} location={location}>
                 {createMenuItems().map(({ to, title, icon }) => (
                   <SideNavItem path={to} key={to}>
                     {icon ? <Icon src={icon} slot="prefix"></Icon> : <></>}

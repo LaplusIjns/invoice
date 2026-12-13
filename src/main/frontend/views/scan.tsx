@@ -9,6 +9,7 @@ import scannerWasmUrl from 'zxing-wasm/reader/zxing_reader.wasm?url';
 import { ProcessService } from 'Frontend/generated/endpoints';
 import type InvoiceScanResult from 'Frontend/generated/com/github/laplusijns/InvoiceScanResult';
 import { getInvoiceWinningStatus } from 'Frontend/invoice-filters';
+import { enableScanSound, getScanAudioContext, playScanSound } from 'Frontend/scan-sound';
 import './scan.css';
 
 export const config: ViewConfig = {
@@ -34,6 +35,16 @@ export default function ScanView() {
   const [message, setMessage] = useState('正在啟動相機…');
   const [error, setError] = useState('');
   const [result, setResult] = useState<InvoiceScanResult>();
+  const [audio, setAudio] = useState(getScanAudioContext);
+  const [soundReady, setSoundReady] = useState(audio?.state === 'running');
+
+  useEffect(() => {
+    if (!audio) return;
+    const updateSoundReady = () => setSoundReady(audio.state === 'running');
+    audio.addEventListener('statechange', updateSoundReady);
+    updateSoundReady();
+    return () => audio.removeEventListener('statechange', updateSoundReady);
+  }, [audio]);
 
   useEffect(() => {
     const video = videoRef.current!;
@@ -114,6 +125,9 @@ export default function ScanView() {
 
         shownInvoices.add(key);
         setResult(invoice);
+        if (invoice.result && invoice.result !== '未中獎') {
+          playScanSound();
+        }
         timer = window.setTimeout(() => {
           setResult(undefined);
           scheduleScan(0);
@@ -168,6 +182,9 @@ export default function ScanView() {
       <video ref={videoRef} autoPlay muted playsInline aria-label="相機預覽" />
       <div className="invoice-scan__instructions">
         <p role="status">{error || message}</p>
+        {!error && !soundReady && typeof AudioContext !== 'undefined' && (
+          <Button onClick={() => setAudio(enableScanSound())}>開啟提示音</Button>
+        )}
         {error && (
           <Button
             theme="primary"
@@ -183,11 +200,13 @@ export default function ScanView() {
       {result &&
         createPortal(
           <div className={`invoice-scan-result invoice-scan-result--${winningStatus}`} role="status">
-            <p className="invoice-scan-result__period">{result.invoiceDate}</p>
-            <p className="invoice-scan-result__number">{result.invoiceNumber}</p>
-            <p className="invoice-scan-result__outcome">
-              {winningStatus === 'won' ? `中獎・${result.result}` : result.result}
-            </p>
+            <div className="invoice-scan-result__text">
+              <p className="invoice-scan-result__period">{result.invoiceDate}</p>
+              <p className="invoice-scan-result__number">{result.invoiceNumber}</p>
+              <p className="invoice-scan-result__outcome">
+                {winningStatus === 'won' ? `中獎・${result.result}` : result.result}
+              </p>
+            </div>
           </div>,
           document.body,
         )}

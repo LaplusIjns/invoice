@@ -34,19 +34,29 @@
 }
 
 .invoice-scan-result {
+  --invoice-scan-result-highlight: #ffd45e;
   position: fixed;
   inset: 0;
   z-index: 1000;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: clamp(0.4rem, 2vh, 1.25rem);
+  display: grid;
+  place-items: center;
   padding: 1rem;
   background: #000;
   color: white;
   text-align: center;
   line-height: 1.2;
+}
+
+.invoice-scan-result__text {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: clamp(0.4rem, 2vh, 1.25rem);
+  max-width: 100%;
+  padding: clamp(0.75rem, 4vw, 2.5rem);
+  border: 4px solid var(--invoice-scan-result-highlight);
+  border-radius: 1rem;
+  overflow-wrap: anywhere;
 }
 
 .invoice-scan-result__period {
@@ -65,7 +75,7 @@
 }
 
 .invoice-scan-result--won .invoice-scan-result__outcome {
-  color: #ffd45e;
+  color: var(--invoice-scan-result-highlight);
 }
 
 .invoice-scan-result--undetermined .invoice-scan-result__outcome {
