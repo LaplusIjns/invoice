@@ -26,7 +26,7 @@ import {
 import './result.css';
 
 type InvoiceProcessingStatus = '排隊中' | '辨識中' | '失敗' | '待確認';
-type InvoiceAction = MenuBarItem<{ action?: 'reprocess' | 'delete' }>;
+type InvoiceAction = MenuBarItem<{ action?: 'download' | 'reprocess' | 'delete' }>;
 
 const compactResultsQuery = '(max-width: 767px)';
 
@@ -282,6 +282,41 @@ export default function ResultView() {
     );
   }
 
+  async function downloadOriginalPhoto(item: InvoiceDTO) {
+    try {
+      const response = await fetch('blob/' + item.imageUrl);
+      if (response.status === 404) {
+        Notification.show('找不到原始發票照片，照片可能已過期', {
+          duration: 3000,
+          theme: 'warning',
+          position: 'top-center',
+        });
+        return;
+      }
+      if (!response.ok) {
+        throw new Error(`Photo download failed with status ${response.status}`);
+      }
+
+      const photo = await response.blob();
+      const filename = /^[A-Z]{2}-\d{8}$/.test(item.invoiceNumber) ? item.invoiceNumber : item.imageUrl;
+      const url = URL.createObjectURL(photo);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `invoice-${filename}.png`;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 30_000);
+    } catch (error) {
+      console.error(error);
+      Notification.show('原始照片下載失敗', {
+        duration: 3000,
+        theme: 'error',
+        position: 'top-center',
+      });
+    }
+  }
+
   async function reprocessInvoice(key: string) {
     setReprocessingKeys((previous) => new Set(previous).add(key));
     try {
@@ -342,6 +377,7 @@ export default function ResultView() {
           {
             text: '操作',
             children: [
+              { action: 'download', text: '下載原始照片', disabled: isProcessing || !item.imageUrl },
               {
                 action: 'reprocess',
                 text: isReprocessing ? '送出中…' : '重新辨識',
@@ -352,6 +388,7 @@ export default function ResultView() {
           },
         ]}
         onItemSelected={({ detail: { value } }) => {
+          if (value.action === 'download') void downloadOriginalPhoto(item);
           if (value.action === 'reprocess') void reprocessInvoice(item.key);
           if (value.action === 'delete') void deleteInvoice(item);
         }}
