@@ -40,7 +40,7 @@ export function useBeforeNavigate(when: () => boolean, onBeforeNavigate: () => P
 }
 
 export default function CameraView() {
-  const { clearCameraCache, isMobile } = useOutletContext<InvoiceLayoutContext>();
+  const { clearCameraCache } = useOutletContext<InvoiceLayoutContext>();
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const jsessionidRef = useRef<string | null>(null);
@@ -363,7 +363,7 @@ export default function CameraView() {
       <canvas ref={canvasRef} style={{ display: 'none' }} />
 
       {previewTask && (
-        <Notification opened={true} position={isMobile ? 'bottom-end' : 'top-end'} theme="contrast no-close-button" duration={0}>
+        <Notification opened={true} position="top-end" theme="contrast no-close-button" duration={0}>
           <div className="flex flex-col">
             <img src={previewTask.image} style={{ width: '20vw' }} />
             <Button
