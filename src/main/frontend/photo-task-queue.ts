@@ -60,4 +60,9 @@ export class PhotoTaskQueue {
   snapshotPending(): PhotoTask[] {
     return this.preview ? [...this.pending, this.preview] : [...this.pending];
   }
+
+  clear(): void {
+    this.preview = null;
+    this.pending.length = 0;
+  }
 }

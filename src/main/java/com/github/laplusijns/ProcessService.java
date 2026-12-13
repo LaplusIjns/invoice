@@ -184,8 +184,13 @@ public class ProcessService {
         } catch (IOException e) {
             log.warn("unable to generate thumbnail for invoice {}", job.key, e);
         }
-        imageCache.put(job.imageId, imageBytes);
-        imageCache.putThumbnail(job.imageId, thumbnail);
+        synchronized (job.data) {
+            if (findInvoiceIndex(job.data, job.key) < 0) {
+                return;
+            }
+            imageCache.put(job.imageId, imageBytes);
+            imageCache.putThumbnail(job.imageId, thumbnail);
+        }
         scanQr(job, imageBytes, mimeType);
     }
 
@@ -232,6 +237,11 @@ public class ProcessService {
         try {
             queue.execute(() -> {
                 try {
+                    synchronized (job.data) {
+                        if (findInvoiceIndex(job.data, job.key) < 0) {
+                            return;
+                        }
+                    }
                     stage.run();
                 } catch (RuntimeException e) {
                     log.error("invoice {} failed in {}", job.key, Thread.currentThread().getName(), e);
@@ -366,18 +376,40 @@ public class ProcessService {
     }
 
     public void deleteInvoice(final String key) {
-        final VaadinServletRequest vaadinRequest = (VaadinServletRequest) VaadinService.getCurrentRequest();
-        final HttpServletRequest request = vaadinRequest.getHttpServletRequest();
-        final HttpSession vaadinSession = request.getSession();
-        final String id = vaadinSession.getId();
+        final String id = currentSessionId();
         final var user = userCache.get(id);
         if (user == null) {
             return;
         }
-        if (user.getData().removeIf(invoice -> invoice.key().equals(key))) {
-            imageCache.delete(key);
+        if (user.getData().removeIf(invoice -> {
+            if (!invoice.key().equals(key)) {
+                return false;
+            }
+            imageCache.delete(invoice.imageUrl());
+            return true;
+        })) {
             invoiceChannels.invoiceChanged(id);
         }
+    }
+
+    public void clearInvoices() {
+        clearInvoices(currentSessionId());
+    }
+
+    void clearInvoices(final String sessionId) {
+        final var user = userCache.get(sessionId);
+        if (user == null) {
+            return;
+        }
+
+        final var data = user.getData();
+        synchronized (data) {
+            for (final InvoiceDTO invoice : data) {
+                imageCache.delete(invoice.imageUrl());
+            }
+            data.clear();
+        }
+        invoiceChannels.invoiceChanged(sessionId);
     }
 
     static class Invoice {

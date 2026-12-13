@@ -2,8 +2,9 @@ import { ViewConfig } from '@vaadin/hilla-file-router/types.js';
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { Notification, Button } from '@vaadin/react-components';
 import { ProcessService } from 'Frontend/generated/endpoints';
-import { useBlocker, BlockerFunction } from 'react-router';
+import { useBlocker, useOutletContext, BlockerFunction } from 'react-router';
 import { PhotoTaskQueue, type PhotoTask } from 'Frontend/photo-task-queue';
+import type { InvoiceLayoutContext } from './@layout';
 
 const MAX_CAPTURE_EDGE = 1600;
 
@@ -39,6 +40,7 @@ export function useBeforeNavigate(when: () => boolean, onBeforeNavigate: () => P
 }
 
 export default function CameraView() {
+  const { clearCameraCache, isMobile } = useOutletContext<InvoiceLayoutContext>();
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const jsessionidRef = useRef<string | null>(null);
@@ -51,6 +53,7 @@ export default function CameraView() {
   const photoQueueRef = useRef(new PhotoTaskQueue());
   const drainPromiseRef = useRef<Promise<void> | null>(null);
   const activeTaskRef = useRef<PhotoTask | null>(null);
+  const clearPromiseRef = useRef<Promise<void> | null>(null);
 
   useEffect(() => {
     ProcessService.jsessionId().then((jsessionid: string) => {
@@ -73,7 +76,7 @@ export default function CameraView() {
     if (drainPromiseRef.current) {
       return drainPromiseRef.current;
     }
-    if (!photoQueueRef.current.hasReady()) {
+    if (clearPromiseRef.current || !photoQueueRef.current.hasReady()) {
       return Promise.resolve();
     }
 
@@ -106,7 +109,7 @@ export default function CameraView() {
           }
         }
 
-        next = photoQueueRef.current.takeNext();
+        next = clearPromiseRef.current ? undefined : photoQueueRef.current.takeNext();
       }
     })();
 
@@ -119,9 +122,36 @@ export default function CameraView() {
     return drainPromiseRef.current;
   }, [getSessionId]);
 
+  useEffect(() => {
+    clearCameraCache.current = (clearInvoices) => {
+      const clearPromise = (async () => {
+        await drainPromiseRef.current;
+        await clearInvoices();
+        photoQueueRef.current.clear();
+        setPreviewTask(null);
+        if (canvasRef.current) {
+          canvasRef.current.width = 0;
+        }
+      })();
+
+      clearPromiseRef.current = clearPromise.finally(() => {
+        clearPromiseRef.current = null;
+        void processNext();
+      });
+      return clearPromiseRef.current;
+    };
+    return () => {
+      clearCameraCache.current = null;
+    };
+  }, [clearCameraCache, processNext]);
+
   const hasPendingTasks = useCallback(() => photoQueueRef.current.hasPending() || drainPromiseRef.current !== null, []);
 
   const flushPendingTasks = useCallback(async () => {
+    await clearPromiseRef.current?.catch(() => undefined);
+    if (!photoQueueRef.current.hasPending() && !drainPromiseRef.current) {
+      return;
+    }
     Notification.show('正在上傳...', {
       duration: 5000,
       position: 'top-center',
@@ -140,6 +170,9 @@ export default function CameraView() {
   // 離開頁面時自動上傳
   useEffect(() => {
     const handler = (e: BeforeUnloadEvent) => {
+      if (clearPromiseRef.current) {
+        return;
+      }
       const pending = photoQueueRef.current.snapshotPending();
       const tasks = activeTaskRef.current ? [activeTaskRef.current, ...pending] : pending;
       if (tasks.length > 0) {
@@ -181,6 +214,7 @@ export default function CameraView() {
 
   // 拍照
   const takePhoto = () => {
+    if (clearPromiseRef.current) return;
     const video = videoRef.current;
     const canvas = canvasRef.current;
 
@@ -329,7 +363,7 @@ export default function CameraView() {
       <canvas ref={canvasRef} style={{ display: 'none' }} />
 
       {previewTask && (
-        <Notification opened={true} position="top-end" theme="contrast no-close-button" duration={0}>
+        <Notification opened={true} position={isMobile ? 'bottom-end' : 'top-end'} theme="contrast no-close-button" duration={0}>
           <div className="flex flex-col">
             <img src={previewTask.image} style={{ width: '20vw' }} />
             <Button

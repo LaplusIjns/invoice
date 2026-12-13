@@ -7,11 +7,18 @@ import {
   SideNav,
   SideNavItem,
   Button,
+  Notification,
   type AppLayoutElement,
   HorizontalLayout,
 } from '@vaadin/react-components';
-import { Suspense, useEffect, useState, useRef } from 'react';
+import { Suspense, useEffect, useState, useRef, type RefObject } from 'react';
 import { Outlet, useLocation, useNavigate } from 'react-router';
+import { ProcessService } from 'Frontend/generated/endpoints';
+
+export type InvoiceLayoutContext = {
+  clearCameraCache: RefObject<((clearInvoices: () => Promise<void>) => Promise<void>) | null>;
+  isMobile: boolean;
+};
 
 const documentTitleSignal = signal('');
 const savedTheme = localStorage.getItem('darkMode');
@@ -30,7 +37,9 @@ export default function MainLayout() {
   const navigate = useNavigate();
   const location = useLocation();
   const [isMobile, setIsMobile] = useState(false);
+  const [clearingInvoices, setClearingInvoices] = useState(false);
   const appLayoutRef = useRef<AppLayoutElement>(null);
+  const clearCameraCache = useRef<InvoiceLayoutContext['clearCameraCache']['current']>(null);
 
   useEffect(() => {
     const query = `(max-width: 767px)`;
@@ -62,6 +71,34 @@ export default function MainLayout() {
     darkModeSignal.value = !darkModeSignal.value;
   };
 
+  async function clearAllInvoices() {
+    if (clearingInvoices || !window.confirm('確定要刪除所有暫存發票和照片嗎？刪除後無法復原。')) {
+      return;
+    }
+
+    setClearingInvoices(true);
+    try {
+      const clearInvoices = () => ProcessService.clearInvoices({ mute: true });
+      if (clearCameraCache.current) {
+        await clearCameraCache.current(clearInvoices);
+      } else {
+        await clearInvoices();
+      }
+      Notification.show('已清空所有暫存', { theme: 'success', position: 'top-center' });
+    } catch (error) {
+      console.error(error);
+      Notification.show('清空暫存失敗，請再試一次', { theme: 'error', position: 'top-center' });
+    } finally {
+      setClearingInvoices(false);
+    }
+  }
+
+  const clearButton = (
+    <Button theme="error" disabled={clearingInvoices} onClick={clearAllInvoices} aria-label="清空所有列表">
+      {isMobile ? '清空' : '清空所有列表'}
+    </Button>
+  );
+
   return (
     <AppLayout primarySection="drawer">
       {isMobile ? (
@@ -77,6 +114,7 @@ export default function MainLayout() {
           <Button theme="contrast" onClick={toggleDarkMode}>
             <Icon src={darkModeSignal.value ? 'line-awesome/svg/sun-solid.svg' : 'line-awesome/svg/moon-solid.svg'} />
           </Button>
+          {clearButton}
         </HorizontalLayout>
       ) : (
         <>
@@ -98,6 +136,7 @@ export default function MainLayout() {
                 ))}
               </SideNav>
             </header>
+            {clearButton}
           </div>
           <DrawerToggle slot="navbar" aria-label="Menu toggle"></DrawerToggle>
           <h1 slot="navbar" className="text-l m-0">
@@ -107,7 +146,7 @@ export default function MainLayout() {
       )}
 
       <Suspense>
-        <Outlet />
+        <Outlet context={{ clearCameraCache, isMobile } satisfies InvoiceLayoutContext} />
       </Suspense>
     </AppLayout>
   );

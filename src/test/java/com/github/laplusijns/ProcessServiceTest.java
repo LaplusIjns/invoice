@@ -19,6 +19,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import javax.imageio.ImageIO;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.chat.client.ChatClient;
@@ -29,6 +30,71 @@ class ProcessServiceTest {
 
     private static final String SESSION = "queue-test";
     private static final String PERIOD = "115年05-06月";
+
+    @Test
+    void clearingInvoicesRemovesSessionImagesAndDiscardsPendingRecognition() throws Exception {
+        final byte[] runningImage = png(1);
+        final byte[] queuedImage = png(2);
+        final byte[] otherImage = png(3);
+        final var qrStarted = new CountDownLatch(1);
+        final var releaseQr = new CountDownLatch(1);
+        final var qr = mock(InvoiceQrCodeReader.class);
+        final var recognized = new InvoiceQrCodeReader.Scan(
+                List.of("AT-00000001"), Optional.of(new InvoiceOcrResult("AT-00000001", PERIOD)));
+        when(qr.scan(any(byte[].class))).thenReturn(recognized);
+        when(qr.scan(aryEq(runningImage))).thenAnswer(_ -> {
+            qrStarted.countDown();
+            assertThat(releaseQr.await(10, TimeUnit.SECONDS)).isTrue();
+            return recognized;
+        });
+        final var prizes = mock(InvoiceService.class);
+        when(prizes.checkInvoice(any(), any())).thenReturn(InvoiceResult.NO_PRIZE);
+        final var images = new ImageCache();
+        final var service = new ProcessService(
+                mock(ChatClient.class), prizes, images, new InvoiceChannels(), new UserCache(),
+                mock(PaddleXOcrClient.class), qr);
+        final var snapshot = new AtomicReference<List<InvoiceDTO>>();
+        final var subscription = service.invoiceSubscription(SESSION).subscribe(snapshot::set);
+        final String otherSession = "other-session";
+        try {
+            service.process("data:image/png;base64," + Base64.getEncoder().encodeToString(otherImage), otherSession);
+            await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> {
+                assertThat(service.data(otherSession).getFirst().processingStatus())
+                        .isEqualTo(InvoiceProcessingStatus.PENDING_CONFIRMATION);
+            });
+            final String otherImageId = service.data(otherSession).getFirst().imageUrl();
+            service.process2(PERIOD, "AT-00000002", SESSION);
+            upload(service, runningImage);
+            assertThat(qrStarted.await(5, TimeUnit.SECONDS)).isTrue();
+            upload(service, queuedImage);
+            final String runningImageId = service.data(SESSION).get(1).imageUrl();
+            final String queuedImageId = service.data(SESSION).get(2).imageUrl();
+            assertThat(images.get(runningImageId)).isNotNull();
+            assertThat(images.getThumbnail(runningImageId)).isNotNull();
+
+            service.clearInvoices(SESSION);
+            service.clearInvoices(SESSION);
+
+            assertThat(snapshot.get()).isEmpty();
+            assertThat(service.data(SESSION)).isEmpty();
+            assertThat(images.get(runningImageId)).isNull();
+            assertThat(images.getThumbnail(runningImageId)).isNull();
+            assertThat(service.data(otherSession)).hasSize(1);
+            assertThat(images.get(otherImageId)).isNotNull();
+
+            releaseQr.countDown();
+            upload(service, otherImage);
+            assertCompleted(service, 0, "AT-00000001", InvoiceRecognitionSource.QR_CODE);
+            assertThat(service.data(SESSION)).hasSize(1);
+            assertThat(images.get(queuedImageId)).isNull();
+            assertThat(images.getThumbnail(queuedImageId)).isNull();
+            verify(qr, never()).scan(aryEq(queuedImage));
+        } finally {
+            releaseQr.countDown();
+            subscription.dispose();
+            service.stopWorkers();
+        }
+    }
 
     @Test
     void slowOcrDoesNotBlockQrAndSlowAiDoesNotBlockOcrOrQr() throws Exception {
