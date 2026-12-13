@@ -5,6 +5,8 @@ import { ProcessService } from 'Frontend/generated/endpoints';
 import { useBlocker, BlockerFunction } from 'react-router';
 import { PhotoTaskQueue, type PhotoTask } from 'Frontend/photo-task-queue';
 
+const MAX_CAPTURE_EDGE = 1600;
+
 export const config: ViewConfig = {
   menu: { order: 0, icon: 'line-awesome/svg/camera-solid.svg' },
   title: '相機',
@@ -154,7 +156,7 @@ export default function CameraView() {
     const startCamera = async () => {
       try {
         const stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: { ideal: 'environment' } },
+          video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } },
         });
         if (videoRef.current) videoRef.current.srcObject = stream;
       } catch (err) {
@@ -228,9 +230,10 @@ export default function CameraView() {
       sourceY = (videoHeight - sourceHeight) / 2;
     }
 
-    // 輸出圖片比例跟瀏覽器看到的一樣
-    canvas.width = Math.round(displayWidth);
-    canvas.height = Math.round(displayHeight);
+    // 保留預覽的裁切範圍，輸出尺寸以攝影機像素為準。
+    const captureScale = Math.min(1, MAX_CAPTURE_EDGE / Math.max(sourceWidth, sourceHeight));
+    canvas.width = Math.max(1, Math.round(sourceWidth * captureScale));
+    canvas.height = Math.max(1, Math.round(sourceHeight * captureScale));
 
     const ctx = canvas.getContext('2d');
     if (!ctx) return;

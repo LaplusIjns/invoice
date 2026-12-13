@@ -34,6 +34,7 @@ class InvoiceQrCodeReader {
     private static final Pattern INVOICE_NUMBER_PREFIX = Pattern.compile("^\\s*([A-Z]{2})-?([0-9]{8})");
     private static final Pattern ISSUE_DATE = Pattern.compile("((?:19|20)\\d{2}|(?!19|20)\\d{3})(\\d{2})(\\d{2})");
     private static final int SCAN_SIZE = 800;
+    private static final double[] UPSCALE_FACTORS = {1.5, 2};
     private static final Map<DecodeHintType, Object> DECODE_HINTS = Map.of(DecodeHintType.TRY_HARDER, true);
 
     record Scan(List<String> numbers, Optional<InvoiceOcrResult> invoice) {}
@@ -55,6 +56,11 @@ class InvoiceQrCodeReader {
                 if (payloads.size() < 2) {
                     decode(image, payloads);
                 }
+                if (size <= SCAN_SIZE && payloads.stream().noneMatch(InvoiceQrCodeReader::hasInvoicePeriod)) {
+                    for (final double scale : UPSCALE_FACTORS) {
+                        decode(resize(image, scale), payloads);
+                    }
+                }
             }
         } catch (IOException | RuntimeException e) {
             log.warn("unable to scan invoice QR codes", e);
@@ -71,13 +77,19 @@ class InvoiceQrCodeReader {
         return new Scan(List.copyOf(numbers), invoices.size() == 1 ? Optional.of(invoices.getFirst()) : Optional.empty());
     }
 
+    private static boolean hasInvoicePeriod(final String payload) {
+        return parse(payload).flatMap(QrData::period).isPresent();
+    }
+
     private BufferedImage resize(final BufferedImage image, final double scale) {
         final int width = Math.max(1, (int) (image.getWidth() * scale));
         final int height = Math.max(1, (int) (image.getHeight() * scale));
         final var resized = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
         final var graphics = resized.createGraphics();
         try {
-            graphics.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+            graphics.setRenderingHint(
+                    RenderingHints.KEY_INTERPOLATION,
+                    scale > 1 ? RenderingHints.VALUE_INTERPOLATION_BICUBIC : RenderingHints.VALUE_INTERPOLATION_BILINEAR);
             graphics.drawImage(image, 0, 0, width, height, null);
         } finally {
             graphics.dispose();
@@ -91,9 +103,7 @@ class InvoiceQrCodeReader {
         final int[] pixels = image.getRGB(0, 0, width, height, null, 0, width);
         final var source = new RGBLuminanceSource(width, height, pixels);
         decodeMultiple(new GlobalHistogramBinarizer(source), payloads);
-        if (payloads.size() < 2) {
-            decodeMultiple(new HybridBinarizer(source), payloads);
-        }
+        decodeMultiple(new HybridBinarizer(source), payloads);
     }
 
     private void decodeMultiple(final Binarizer binarizer, final Set<String> payloads) {

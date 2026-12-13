@@ -18,13 +18,13 @@ Maven project.
 
 ```mermaid
 flowchart TD
-    capture["拍攝發票，依相機畫面裁切成 PNG"] --> preview["暫存拍照預覽"]
+    capture["依預覽範圍裁切相機畫面，保留最多 1600 px 長邊"] --> preview["暫存拍照預覽"]
     preview -->|刪除預覽| discard["捨棄照片"]
     preview -->|等待 5 秒、再次拍照或切換頁面| upload["前端依序上傳 Base64 影像"]
     upload -->|上傳失敗| uploadError["顯示上傳失敗通知"]
-    upload -->|上傳成功| queued["後端加入 OCR 佇列，狀態為排隊中"]
+    upload -->|上傳成功| queued["加入 QR Code 佇列，狀態為排隊中"]
 
-    queued --> worker["單一背景工作執行緒取件，狀態為辨識中"]
+    queued --> worker["QR Code 工作者取件，狀態為辨識中"]
     queued -->|入列失敗| failed["更新狀態為失敗"]
     worker --> input{"首次辨識？"}
     input -->|是| prepare["解碼 Base64，快取原圖並嘗試產生縮圖"]
@@ -32,13 +32,14 @@ flowchart TD
     prepare --> qr["ZXing 掃描多個 QR Code，逐一解析並保留去重後的號碼"]
     qr --> qrValid{"能從同一個碼取得有效號碼與開立日期<br/>且只有一組號碼與期別？"}
     qrValid -->|是，來源為 QR Code| prize
-    qrValid -->|否或掃描失敗| paddle["呼叫 PaddleOCR（PaddleX /ocr）<br/>從 rec_texts 擷取號碼與期別"]
+    qrValid -->|否或掃描失敗| paddle["加入 OCR 佇列，呼叫 PaddleX /ocr<br/>從 rec_texts 擷取號碼與期別"]
     paddle --> valid{"取得有效號碼及期別？"}
     valid -->|是，來源為 OCR| prize
-    valid -->|缺漏、格式錯誤、服務異常或逾時| ai["以原圖呼叫多模態 AI<br/>將 JSON 轉為號碼及期別，空回應使用 N/A"]
+    valid -->|缺漏、格式錯誤、服務異常或逾時| ai["加入 AI 佇列，以原圖呼叫多模態 AI<br/>將 JSON 轉為號碼及期別，空回應使用 N/A"]
     ai -->|資料完整時記錄來源為 AI| prize["用民國雙月期別及號碼末 8 碼<br/>依財政部 RSS 中獎號碼快照對獎"]
     prize --> pending["儲存發票號碼、期別、辨識來源及對獎結果<br/>更新狀態為待確認"]
-    worker -.->|辨識工作發生例外，例如 AI 呼叫失敗| failed
+    worker -.->|影像準備失敗| failed
+    ai -.->|AI 呼叫失敗| failed
 
     pending --> results["結果頁透過工作階段訂閱更新列表"]
     failed --> results
@@ -47,22 +48,22 @@ flowchart TD
     retry -->|無| missing["顯示找不到原始發票圖片"]
 ```
 
-結果頁先載入目前工作階段的紀錄，再透過訂閱接收「排隊中」、「辨識中」及最終狀態。
+QR Code、OCR、AI 各有一條獨立的佇列與背景工作執行緒。結果頁先載入目前工作階段的紀錄，再透過訂閱接收「排隊中」、「辨識中」及最終狀態。
 
-掃描時會嘗試解讀左右兩個 QR Code，不依位置或解碼順序選擇。主碼的發票號碼後緊接開立日期（西元 YYYYMMDD 或民國 YYYMMDD），其後還可有隨機碼、金額等資料。例如 `AB1234567820261116…` 會得到 `AB-12345678` 和 `115年11-12月`。以 `**` 開頭的商品明細不參與對獎。
+掃描時會嘗試解讀左右兩個 QR Code。長邊不超過 800 px 的照片若初次未讀到含日期的發票主碼，會以 1.5 倍與 2 倍重試。主碼的發票號碼後緊接開立日期（西元 YYYYMMDD 或民國 YYYMMDD），其後還可有隨機碼、金額等資料。例如 `AB1234567820261116…` 會得到 `AB-12345678` 和 `115年11-12月`。以 `**` 開頭的商品明細不參與對獎。
 
 結果頁的辨識來源顯示取得發票號碼與期別的階段（QR Code、OCR 或 AI）。自行填寫的紀錄顯示「手動輸入」。
 
 ### PaddleX setup
 
-Start a PaddleX general OCR serving pipeline on port `16601`:
+Start a PaddleX general OCR pipeline on the application host:
 
 ```shell
 paddlex --install serving
 paddlex --serve --pipeline OCR --host 127.0.0.1 --port 16601
 ```
 
-If QR recognition is inconclusive, the application calls `POST http://127.0.0.1:16601/ocr`. If the service is
+If QR recognition is inconclusive, the application calls `POST http://127.0.0.1:16601/ocr` by default. If the service is
 unavailable, times out, or does not return both a valid invoice number and
 invoice period, multimodal AI OCR is used as a fallback.
 
@@ -71,7 +72,7 @@ The connection can be changed with environment variables:
 - `PADDLEX_BASE_URL` (default: `http://127.0.0.1:16601`)
 - `PADDLEX_ENDPOINT` (default: `/ocr`)
 - `PADDLEX_CONNECT_TIMEOUT` (default: `2s`)
-- `PADDLEX_READ_TIMEOUT` (default: `60s`)
+- `PADDLEX_READ_TIMEOUT` (default: `90s`)
 
 ## Winning invoice numbers
 

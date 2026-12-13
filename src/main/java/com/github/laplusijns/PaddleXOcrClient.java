@@ -23,10 +23,10 @@ class PaddleXOcrClient {
     @Autowired
     PaddleXOcrClient(
             final InvoiceTextExtractor invoiceTextExtractor,
-            @Value("${invoice.ocr.paddlex.base-url:http://127.0.0.1:16601}") final String baseUrl,
-            @Value("${invoice.ocr.paddlex.endpoint:/ocr}") final String endpoint,
-            @Value("${invoice.ocr.paddlex.connect-timeout:2s}") final Duration connectTimeout,
-            @Value("${invoice.ocr.paddlex.read-timeout:60s}") final Duration readTimeout) {
+            @Value("${invoice.ocr.paddlex.base-url}") final String baseUrl,
+            @Value("${invoice.ocr.paddlex.endpoint}") final String endpoint,
+            @Value("${invoice.ocr.paddlex.connect-timeout}") final Duration connectTimeout,
+            @Value("${invoice.ocr.paddlex.read-timeout}") final Duration readTimeout) {
         final var requestFactory = new SimpleClientHttpRequestFactory();
         requestFactory.setConnectTimeout(connectTimeout);
         requestFactory.setReadTimeout(readTimeout);
@@ -51,6 +51,7 @@ class PaddleXOcrClient {
                 .post()
                 .uri(endpoint)
                 .contentType(MediaType.APPLICATION_JSON)
+                .accept(MediaType.APPLICATION_JSON)
                 .body(request)
                 .retrieve()
                 .body(JsonNode.class);

@@ -1,0 +1,123 @@
+package com.github.laplusijns;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
+import static org.mockito.AdditionalMatchers.aryEq;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.time.Duration;
+import java.util.Base64;
+import java.util.List;
+import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import javax.imageio.ImageIO;
+import org.junit.jupiter.api.Test;
+import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.chat.prompt.Prompt;
+import org.springframework.web.client.ResourceAccessException;
+
+class ProcessServiceTest {
+
+    private static final String SESSION = "queue-test";
+    private static final String PERIOD = "115年05-06月";
+
+    @Test
+    void slowOcrDoesNotBlockQrAndSlowAiDoesNotBlockOcrOrQr() throws Exception {
+        final byte[] ocrImage = png(1);
+        final byte[] qrImage = png(2);
+        final byte[] aiImage = png(3);
+        final var qr = mock(InvoiceQrCodeReader.class);
+        when(qr.scan(any(byte[].class))).thenReturn(new InvoiceQrCodeReader.Scan(List.of(), Optional.empty()));
+        when(qr.scan(aryEq(qrImage))).thenReturn(new InvoiceQrCodeReader.Scan(
+                List.of("AT-00000002"), Optional.of(new InvoiceOcrResult("AT-00000002", PERIOD))));
+
+        final var paddle = mock(PaddleXOcrClient.class);
+        final var ocrStarted = new CountDownLatch(1);
+        final var releaseOcr = new CountDownLatch(1);
+        when(paddle.recognize(aryEq(ocrImage))).thenAnswer(_ -> {
+            ocrStarted.countDown();
+            assertThat(releaseOcr.await(10, TimeUnit.SECONDS)).isTrue();
+            return Optional.of(new InvoiceOcrResult("AT-00000001", PERIOD));
+        });
+        when(paddle.recognize(aryEq(aiImage))).thenThrow(new ResourceAccessException("PaddleX unavailable"));
+
+        final var chat = mock(ChatClient.class, RETURNS_DEEP_STUBS);
+        final var aiStarted = new CountDownLatch(1);
+        final var releaseAi = new CountDownLatch(1);
+        when(chat.prompt(any(Prompt.class)).call().entity(ProcessService.Invoice.class)).thenAnswer(_ -> {
+            aiStarted.countDown();
+            assertThat(releaseAi.await(10, TimeUnit.SECONDS)).isTrue();
+            return new ProcessService.Invoice("AT-00000003", PERIOD);
+        });
+
+        final var prizes = mock(InvoiceService.class);
+        when(prizes.checkInvoice(any(), any())).thenReturn(InvoiceResult.NO_PRIZE);
+        final var service = new ProcessService(
+                chat, prizes, new ImageCache(), new InvoiceChannels(), new UserCache(), paddle, qr);
+        try {
+            upload(service, ocrImage);
+            assertThat(ocrStarted.await(5, TimeUnit.SECONDS)).isTrue();
+            upload(service, qrImage);
+            assertCompleted(service, 1, "AT-00000002", InvoiceRecognitionSource.QR_CODE);
+            assertThat(service.data(SESSION).getFirst().processingStatus()).isEqualTo(InvoiceProcessingStatus.RECOGNIZING);
+            verify(paddle, never()).recognize(aryEq(qrImage));
+
+            releaseOcr.countDown();
+            assertCompleted(service, 0, "AT-00000001", InvoiceRecognitionSource.OCR);
+            upload(service, aiImage);
+            assertThat(aiStarted.await(5, TimeUnit.SECONDS)).isTrue();
+            verify(paddle).recognize(aryEq(aiImage));
+            final String activeAiKey = service.data(SESSION).get(2).key();
+            assertThat(service.reprocess(activeAiKey, SESSION)).isFalse();
+
+            final InvoiceDTO original = service.data(SESSION).getFirst();
+            assertThat(service.reprocess(original.key(), SESSION)).isTrue();
+            assertCompleted(service, 0, "AT-00000001", InvoiceRecognitionSource.OCR);
+            assertThat(service.data(SESSION).getFirst().key()).isEqualTo(original.key());
+            assertThat(service.data(SESSION).getFirst().imageUrl()).isEqualTo(original.imageUrl());
+            upload(service, qrImage);
+            assertCompleted(service, 3, "AT-00000002", InvoiceRecognitionSource.QR_CODE);
+            assertThat(service.data(SESSION).get(2).processingStatus()).isEqualTo(InvoiceProcessingStatus.RECOGNIZING);
+
+            releaseAi.countDown();
+            assertCompleted(service, 2, "AT-00000003", InvoiceRecognitionSource.AI);
+        } finally {
+            releaseOcr.countDown();
+            releaseAi.countDown();
+            service.stopWorkers();
+        }
+    }
+
+    private static void upload(final ProcessService service, final byte[] image) {
+        service.process("data:image/png;base64," + Base64.getEncoder().encodeToString(image), SESSION);
+    }
+
+    private static void assertCompleted(
+            final ProcessService service, final int index, final String number, final InvoiceRecognitionSource source) {
+        await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> {
+            final InvoiceDTO invoice = service.data(SESSION).get(index);
+            assertThat(invoice.processingStatus()).isEqualTo(InvoiceProcessingStatus.PENDING_CONFIRMATION);
+            assertThat(invoice.recognitionSource()).isEqualTo(source);
+            assertThat(invoice.invoiceNumber()).isEqualTo(number);
+            assertThat(invoice.invoiceDate()).isEqualTo(PERIOD);
+        });
+    }
+
+    private static byte[] png(final int color) throws IOException {
+        final var image = new BufferedImage(10, 10, BufferedImage.TYPE_INT_RGB);
+        image.setRGB(0, 0, color);
+        try (var output = new ByteArrayOutputStream()) {
+            ImageIO.write(image, "png", output);
+            return output.toByteArray();
+        }
+    }
+}

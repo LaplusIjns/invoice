@@ -2,6 +2,7 @@ package com.github.laplusijns;
 
 import jakarta.servlet.http.HttpSessionEvent;
 import jakarta.servlet.http.HttpSessionListener;
+import java.util.List;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
@@ -27,7 +28,7 @@ public class InvpoceSessionListener implements HttpSessionListener {
     public void sessionCreated(final HttpSessionEvent se) {
         final String id = se.getSession().getId();
         invoiceChannels.createChannel(se.getSession().getId());
-        userCache.put(id, new UserData());
+        userCache.getOrCreate(id);
         log.info("session 連接 {}", id);
     }
 
@@ -38,11 +39,8 @@ public class InvpoceSessionListener implements HttpSessionListener {
         if (data == null) {
             return;
         }
-        final var list = data.getData();
-        for (Object object : list) {
-            if (object instanceof InvoiceDTO dto) {
-                imageCache.delete(dto.imageUrl());
-            }
+        for (final InvoiceDTO invoice : List.copyOf(data.getData())) {
+            imageCache.delete(invoice.imageUrl());
         }
         userCache.delete(id);
         invoiceChannels.cleanUp(se.getSession().getId());

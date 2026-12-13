@@ -4,6 +4,7 @@ import com.vaadin.flow.server.VaadinService;
 import com.vaadin.flow.server.VaadinServletRequest;
 import com.vaadin.flow.server.auth.AnonymousAllowed;
 import com.vaadin.hilla.Endpoint;
+import jakarta.annotation.PreDestroy;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpSession;
 import java.awt.Graphics2D;
@@ -13,15 +14,14 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.URLConnection;
-import java.time.Duration;
 import java.util.Base64;
-import java.util.Date;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
-import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
 import javax.imageio.ImageIO;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
@@ -33,8 +33,6 @@ import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.ai.content.Media;
 import org.springframework.core.io.ByteArrayResource;
 import org.springframework.core.io.Resource;
-import org.springframework.core.retry.RetryPolicy;
-import org.springframework.core.retry.RetryTemplate;
 import org.springframework.util.MimeType;
 import org.springframework.util.MimeTypeUtils;
 import reactor.core.publisher.Flux;
@@ -44,15 +42,16 @@ import reactor.core.publisher.Sinks.EmitResult;
 @AnonymousAllowed
 public class ProcessService {
 
-    ChatClient chatClient;
-    InvoiceService invoiceService;
-    ImageCache imageCache;
-    InvoiceChannels invoiceChannels;
-    PaddleXOcrClient paddleXOcrClient;
-    InvoiceQrCodeReader invoiceQrCodeReader;
-    RetryTemplate retryTemplate;
-    UserCache userCache;
-    private final ExecutorService workerExecutor = Executors.newSingleThreadExecutor();
+    private final ChatClient chatClient;
+    private final InvoiceService invoiceService;
+    private final ImageCache imageCache;
+    private final InvoiceChannels invoiceChannels;
+    private final PaddleXOcrClient paddleXOcrClient;
+    private final InvoiceQrCodeReader invoiceQrCodeReader;
+    private final UserCache userCache;
+    private final ExecutorService qrQueue = Executors.newSingleThreadExecutor(Thread.ofPlatform().name("invoice-qr").factory());
+    private final ExecutorService ocrQueue = Executors.newSingleThreadExecutor(Thread.ofPlatform().name("invoice-ocr").factory());
+    private final ExecutorService aiQueue = Executors.newSingleThreadExecutor(Thread.ofPlatform().name("invoice-ai").factory());
 
     private static final String AI_PROMPT = """
 			你是一個專業的 OCR 與台灣發票分析 AI。
@@ -74,11 +73,9 @@ public class ProcessService {
 			如果 AI 偵測到的號碼格式不正確，也請填 "N/A"。
 			""";
 
-    private static Logger log = LoggerFactory.getLogger(ProcessService.class);
+    private static final Logger log = LoggerFactory.getLogger(ProcessService.class);
 
     static final String NA = "N/A";
-
-    private final BlockingQueue<Runnable> taskQueue = new LinkedBlockingQueue<>();
 
     @NonNull
     public String jsessionId() {
@@ -114,30 +111,13 @@ public class ProcessService {
         this.userCache = userCache;
         this.paddleXOcrClient = paddleXOcrClient;
         this.invoiceQrCodeReader = invoiceQrCodeReader;
-
-        final var retryPolicy = RetryPolicy.builder()
-                .includes(Exception.class)
-                .maxRetries(10)
-                .delay(Duration.ofSeconds(70))
-                .build();
-        this.retryTemplate = new RetryTemplate(retryPolicy);
-        workerExecutor.submit(this::consumeQueue);
     }
 
-    private void consumeQueue() {
-        while (!Thread.currentThread().isInterrupted()) {
-            try {
-                final Runnable task = taskQueue.take(); // 等待任務
-                retryTemplate.execute(() -> {
-                    task.run();
-                    return null;
-                });
-            } catch (InterruptedException _) {
-                Thread.currentThread().interrupt();
-            } catch (Exception e) {
-                log.error("worker retry failed", e);
-            }
-        }
+    @PreDestroy
+    void stopWorkers() {
+        qrQueue.shutdownNow();
+        ocrQueue.shutdownNow();
+        aiQueue.shutdownNow();
     }
 
     public @NonNull List<@NonNull InvoiceDTO> data(@NonNull final String jsessionid) {
@@ -154,15 +134,8 @@ public class ProcessService {
 
     public void process2(
             @NonNull final String periodKey, @NonNull final String invoiceNum, @NonNull final String jsessionId) {
-        var userData = userCache.get(jsessionId);
-        if (userData == null) {
-            log.info("沒有使用者");
-            invoiceChannels.createChannel(jsessionId);
-            userData = new UserData();
-            userCache.put(jsessionId, userData);
-        }
-        final List<InvoiceDTO> data = userData.getData();
-        log.info("task start {}", new Date());
+        invoiceChannels.createChannel(jsessionId);
+        final List<InvoiceDTO> data = userCache.getOrCreate(jsessionId).getData();
         final Invoice invoice = new Invoice(invoiceNum, periodKey);
 
         final InvoiceResult result = invoiceService.checkInvoice(invoice.invoiceDate, invoice.invoiceNumber);
@@ -184,197 +157,194 @@ public class ProcessService {
     }
 
     public void process(@NonNull final String base64Image, @NonNull final String jsessionId) {
-        final String uuid = UUID.randomUUID().toString();
-        final String key = UUID.randomUUID().toString();
-        var userData = userCache.get(jsessionId);
-        if (userData == null) {
-            log.info("沒有使用者");
-            invoiceChannels.createChannel(jsessionId);
-            userData = new UserData();
-            userCache.put(jsessionId, userData);
-        }
-        final List<InvoiceDTO> data = userData.getData();
-        final InvoiceDTO initDTO = new InvoiceDTO(
-                key, "", "", null, InvoiceResult.PROGRESS, uuid, InvoiceProcessingStatus.QUEUED);
-        data.add(initDTO);
-        final EmitResult initEmitResult = invoiceChannels.invoiceChanged(jsessionId);
-        log.info("exception emitResult {}", initEmitResult);
-        log.info("task start {}", new Date());
-        // 把 OCR 任務加入隊列，不直接執行
-        final boolean bool = taskQueue.offer(() -> {
-            updateInvoiceStatus(data, jsessionId, key, InvoiceProcessingStatus.RECOGNIZING);
-            try {
-                final String[] parts = base64Image.split(";base64,");
-                final byte[] imageBytes = Base64.getDecoder().decode(parts[1]);
-                byte[] resizeBytes = new byte[] {};
-                try {
-                    resizeBytes = resizePng(imageBytes, 300);
-                } catch (IOException e) {
-                    log.error("resizePng exception", e);
-                }
-                imageCache.put(uuid, imageBytes);
-                imageCache.putThumbnail(uuid, resizeBytes);
+        invoiceChannels.createChannel(jsessionId);
+        final List<InvoiceDTO> data = userCache.getOrCreate(jsessionId).getData();
+        final var job = new RecognitionJob(data, jsessionId, UUID.randomUUID().toString(), UUID.randomUUID().toString());
+        data.add(new InvoiceDTO(
+                job.key, "", "", null, InvoiceResult.PROGRESS, job.imageId, InvoiceProcessingStatus.QUEUED));
+        publishChange(job);
 
-                final String mimeTypeString = parts[0].replace("data:", "");
-                final MimeType mimeType = MimeTypeUtils.parseMimeType(mimeTypeString);
-
-                final RecognizedInvoice recognition = recognizeInvoice(imageBytes, mimeType);
-                final Invoice invoice = recognition.invoice();
-
-                final InvoiceResult result = checkInvoiceResult(invoice);
-
-                final InvoiceDTO invoiceDTO = new InvoiceDTO(
-                        key,
-                        invoice.invoiceNumber,
-                        invoice.invoiceDate,
-                        recognition.source(),
-                        result,
-                        uuid,
-                        InvoiceProcessingStatus.PENDING_CONFIRMATION);
-                replaceInvoice(data, invoiceDTO);
-                log.info("{}", jsessionId);
-                final EmitResult emitResult = invoiceChannels.invoiceChanged(jsessionId);
-                log.info("emitResult {}", emitResult);
-
-            } catch (Exception e) {
-                log.error("invoice OCR task failed", e);
-                final InvoiceDTO invoiceDTO = new InvoiceDTO(
-                        key,
-                        "",
-                        "",
-                        null,
-                        InvoiceResult.ERROR_RECOGNITION,
-                        uuid,
-                        InvoiceProcessingStatus.FAILED);
-                replaceInvoice(data, invoiceDTO);
-                final EmitResult emitResult = invoiceChannels.invoiceChanged(jsessionId);
-                log.info("exception emitResult {}", emitResult);
+        submit(qrQueue, job, () -> {
+            if (updateInvoiceStatus(job, InvoiceProcessingStatus.RECOGNIZING)) {
+                prepareAndScan(job, base64Image);
             }
         });
-        if (!bool) {
-            log.error("序列出錯");
-            updateInvoiceStatus(data, jsessionId, key, InvoiceProcessingStatus.FAILED);
-        }
     }
 
-    private void updateInvoiceStatus(
-            final List<InvoiceDTO> data,
-            final String jsessionId,
-            final String key,
-            final InvoiceProcessingStatus processingStatus) {
-        InvoiceDTO updatedInvoice = null;
-        synchronized (data) {
-            for (int index = 0; index < data.size(); index++) {
-                final InvoiceDTO existingInvoice = data.get(index);
-                if (existingInvoice.key().equals(key)) {
-                    updatedInvoice = new InvoiceDTO(
-                            existingInvoice.key(),
-                            existingInvoice.invoiceNumber(),
-                            existingInvoice.invoiceDate(),
-                            null,
-                            processingStatus == InvoiceProcessingStatus.FAILED
-                                    ? InvoiceResult.ERROR_RECOGNITION
-                                    : existingInvoice.result(),
-                            existingInvoice.imageUrl(),
-                            processingStatus);
-                    data.set(index, updatedInvoice);
-                    break;
-                }
-            }
+    private void prepareAndScan(final RecognitionJob job, final String base64Image) {
+        final String[] parts = base64Image.split(";base64,", 2);
+        if (parts.length != 2) {
+            throw new IllegalArgumentException("Invalid invoice image data URL");
         }
-        if (updatedInvoice != null) {
-            final EmitResult emitResult = invoiceChannels.invoiceChanged(jsessionId);
-            log.info("invoice {} status changed to {}; emitResult {}", key, processingStatus, emitResult);
+        final byte[] imageBytes = Base64.getDecoder().decode(parts[1]);
+        final MimeType mimeType = MimeTypeUtils.parseMimeType(parts[0].replace("data:", ""));
+        byte[] thumbnail = new byte[0];
+        try {
+            thumbnail = resizePng(imageBytes, 300);
+        } catch (IOException e) {
+            log.warn("unable to generate thumbnail for invoice {}", job.key, e);
         }
-    }
-
-    private void replaceInvoice(final List<InvoiceDTO> data, final InvoiceDTO invoiceDTO) {
-        synchronized (data) {
-            for (int index = 0; index < data.size(); index++) {
-                if (data.get(index).key().equals(invoiceDTO.key())) {
-                    data.set(index, invoiceDTO);
-                    return;
-                }
-            }
-        }
+        imageCache.put(job.imageId, imageBytes);
+        imageCache.putThumbnail(job.imageId, thumbnail);
+        scanQr(job, imageBytes, mimeType);
     }
 
     public boolean reprocess(@NonNull final String key) {
-        final String jsessionId = currentSessionId();
+        return reprocess(key, currentSessionId());
+    }
+
+    boolean reprocess(final String key, final String jsessionId) {
         final UserData userData = userCache.get(jsessionId);
         if (userData == null) {
             return false;
         }
 
         final List<InvoiceDTO> data = userData.getData();
-        InvoiceDTO existingInvoice = null;
+        final RecognitionJob job;
+        final byte[] imageBytes;
         synchronized (data) {
-            for (final InvoiceDTO invoice : data) {
-                if (invoice.key().equals(key)) {
-                    existingInvoice = invoice;
-                    break;
-                }
+            final int index = findInvoiceIndex(data, key);
+            if (index < 0) {
+                return false;
             }
+            final InvoiceDTO existing = data.get(index);
+            if (existing.processingStatus() == InvoiceProcessingStatus.QUEUED
+                    || existing.processingStatus() == InvoiceProcessingStatus.RECOGNIZING) {
+                return false;
+            }
+            imageBytes = imageCache.get(existing.imageUrl());
+            if (imageBytes == null) {
+                return false;
+            }
+            job = new RecognitionJob(data, jsessionId, key, existing.imageUrl());
+            data.set(index, withStatus(existing, InvoiceProcessingStatus.QUEUED));
         }
-        if (existingInvoice == null) {
-            return false;
-        }
+        publishChange(job);
 
-        final byte[] imageBytes = imageCache.get(existingInvoice.imageUrl());
-        if (imageBytes == null) {
-            return false;
-        }
-
-        final MimeType mimeType = detectMimeType(imageBytes);
-        updateInvoiceStatus(data, jsessionId, key, InvoiceProcessingStatus.QUEUED);
-        final boolean accepted = taskQueue.offer(() -> reprocessInvoice(key, jsessionId, imageBytes, mimeType));
-        if (!accepted) {
-            updateInvoiceStatus(data, jsessionId, key, InvoiceProcessingStatus.FAILED);
-        }
-        return accepted;
+        return submit(qrQueue, job, () -> {
+            if (updateInvoiceStatus(job, InvoiceProcessingStatus.RECOGNIZING)) {
+                scanQr(job, imageBytes, detectMimeType(imageBytes));
+            }
+        });
     }
 
-    private void reprocessInvoice(
-            final String key, final String jsessionId, final byte[] imageBytes, final MimeType mimeType) {
-        final UserData userData = userCache.get(jsessionId);
-        if (userData == null) {
+    private boolean submit(final ExecutorService queue, final RecognitionJob job, final Runnable stage) {
+        try {
+            queue.execute(() -> {
+                try {
+                    stage.run();
+                } catch (RuntimeException e) {
+                    log.error("invoice {} failed in {}", job.key, Thread.currentThread().getName(), e);
+                    updateInvoiceStatus(job, InvoiceProcessingStatus.FAILED);
+                }
+            });
+            return true;
+        } catch (RejectedExecutionException e) {
+            log.warn("recognition queue rejected invoice {}", job.key, e);
+            updateInvoiceStatus(job, InvoiceProcessingStatus.FAILED);
+            return false;
+        }
+    }
+
+    private void scanQr(final RecognitionJob job, final byte[] imageBytes, final MimeType mimeType) {
+        final var qr = invoiceQrCodeReader.scan(imageBytes).invoice();
+        if (qr.isPresent()) {
+            completeRecognition(job, qr.get(), InvoiceRecognitionSource.QR_CODE);
+        } else {
+            submit(ocrQueue, job, () -> runPaddleOcr(job, imageBytes, mimeType));
+        }
+    }
+
+    private void runPaddleOcr(final RecognitionJob job, final byte[] imageBytes, final MimeType mimeType) {
+        final long started = System.nanoTime();
+        log.info("invoice {} calling PaddleX OCR", job.key);
+        final Optional<InvoiceOcrResult> result;
+        try {
+            result = paddleXOcrClient.recognize(imageBytes);
+        } catch (RuntimeException e) {
+            log.warn("invoice {} PaddleX OCR request failed after {} ms; using AI fallback: {}",
+                    job.key, elapsedMillis(started), e.getMessage());
+            submit(aiQueue, job, () -> runAi(job, imageBytes, mimeType));
             return;
         }
-        final List<InvoiceDTO> data = userData.getData();
-        updateInvoiceStatus(data, jsessionId, key, InvoiceProcessingStatus.RECOGNIZING);
-        try {
-            final RecognizedInvoice recognition = recognizeInvoice(imageBytes, mimeType);
-            final Invoice invoice = recognition.invoice();
-            final InvoiceResult result = checkInvoiceResult(invoice);
-            InvoiceDTO updatedInvoice = null;
-            synchronized (data) {
-                for (int index = 0; index < data.size(); index++) {
-                    final InvoiceDTO existingInvoice = data.get(index);
-                    if (existingInvoice.key().equals(key)) {
-                        updatedInvoice = new InvoiceDTO(
-                                existingInvoice.key(),
-                                invoice.invoiceNumber,
-                                invoice.invoiceDate,
-                                recognition.source(),
-                                result,
-                                existingInvoice.imageUrl(),
-                                InvoiceProcessingStatus.PENDING_CONFIRMATION);
-                        data.set(index, updatedInvoice);
-                        break;
-                    }
-                }
-            }
-            if (updatedInvoice == null) {
-                return;
-            }
-
-            final EmitResult emitResult = invoiceChannels.invoiceChanged(jsessionId);
-            log.info("invoice {} reprocessed; emitResult {}", key, emitResult);
-        } catch (Exception e) {
-            log.error("invoice {} reprocessing failed", key, e);
-            updateInvoiceStatus(data, jsessionId, key, InvoiceProcessingStatus.FAILED);
+        if (result.isPresent()) {
+            log.info("invoice {} completed PaddleX OCR after {} ms", job.key, elapsedMillis(started));
+            completeRecognition(job, result.get(), InvoiceRecognitionSource.OCR);
+        } else {
+            log.warn("invoice {} PaddleX OCR returned incomplete invoice data after {} ms; using AI fallback",
+                    job.key, elapsedMillis(started));
+            submit(aiQueue, job, () -> runAi(job, imageBytes, mimeType));
         }
     }
+
+    private void runAi(final RecognitionJob job, final byte[] imageBytes, final MimeType mimeType) {
+        log.info("invoice {} calling AI fallback", job.key);
+        final Resource resource = new ByteArrayResource(imageBytes);
+        final UserMessage.Builder builder = UserMessage.builder().text(AI_PROMPT);
+        builder.media(new Media(mimeType, resource));
+        final Invoice result = chatClient.prompt(new Prompt(builder.build())).call().entity(Invoice.class);
+        final Invoice invoice = result == null ? new Invoice() : result;
+        final boolean complete = invoice.invoiceNumber.matches("[A-Z]{2}-[0-9]{8}") && !NA.equals(invoice.invoiceDate);
+        completeRecognition(job, invoice, complete ? InvoiceRecognitionSource.AI : null);
+    }
+
+    private void completeRecognition(
+            final RecognitionJob job, final InvoiceOcrResult result, final InvoiceRecognitionSource source) {
+        completeRecognition(job, new Invoice(result.invoiceNumber(), result.invoiceDate()), source);
+    }
+
+    private void completeRecognition(
+            final RecognitionJob job, final Invoice invoice, @Nullable final InvoiceRecognitionSource source) {
+        final InvoiceResult result = checkInvoiceResult(invoice);
+        synchronized (job.data) {
+            final int index = findInvoiceIndex(job.data, job.key);
+            if (index < 0) {
+                return;
+            }
+            job.data.set(index, new InvoiceDTO(
+                    job.key, invoice.invoiceNumber, invoice.invoiceDate, source, result, job.imageId,
+                    InvoiceProcessingStatus.PENDING_CONFIRMATION));
+        }
+        publishChange(job);
+    }
+
+    private boolean updateInvoiceStatus(final RecognitionJob job, final InvoiceProcessingStatus status) {
+        synchronized (job.data) {
+            final int index = findInvoiceIndex(job.data, job.key);
+            if (index < 0) {
+                return false;
+            }
+            job.data.set(index, withStatus(job.data.get(index), status));
+        }
+        publishChange(job);
+        return true;
+    }
+
+    private static InvoiceDTO withStatus(final InvoiceDTO existing, final InvoiceProcessingStatus status) {
+        return new InvoiceDTO(
+                existing.key(), existing.invoiceNumber(), existing.invoiceDate(), null,
+                status == InvoiceProcessingStatus.FAILED ? InvoiceResult.ERROR_RECOGNITION : existing.result(),
+                existing.imageUrl(), status);
+    }
+
+    private static int findInvoiceIndex(final List<InvoiceDTO> data, final String key) {
+        for (int index = 0; index < data.size(); index++) {
+            if (data.get(index).key().equals(key)) {
+                return index;
+            }
+        }
+        return -1;
+    }
+
+    private void publishChange(final RecognitionJob job) {
+        invoiceChannels.invoiceChanged(job.sessionId);
+    }
+
+    private static long elapsedMillis(final long started) {
+        return TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+    }
+
+    private record RecognitionJob(List<InvoiceDTO> data, String sessionId, String key, String imageId) {}
 
     private InvoiceResult checkInvoiceResult(final Invoice invoice) {
         final int separatorIndex = invoice.invoiceNumber.indexOf('-');
@@ -394,38 +364,6 @@ public class ProcessService {
         }
         return MimeTypeUtils.parseMimeType("image/png");
     }
-
-    private RecognizedInvoice recognizeInvoice(final byte[] imageBytes, final MimeType mimeType) {
-        final var qr = invoiceQrCodeReader.scan(imageBytes).invoice();
-        if (qr.isPresent()) {
-            final var result = qr.get();
-            return new RecognizedInvoice(
-                    new Invoice(result.invoiceNumber(), result.invoiceDate()), InvoiceRecognitionSource.QR_CODE);
-        }
-
-        try {
-            final var paddleXResult = paddleXOcrClient.recognize(imageBytes);
-            if (paddleXResult.isPresent()) {
-                final var result = paddleXResult.get();
-                log.info("invoice OCR completed with PaddleX");
-                return new RecognizedInvoice(
-                        new Invoice(result.invoiceNumber(), result.invoiceDate()), InvoiceRecognitionSource.OCR);
-            }
-            log.warn("PaddleX OCR did not find both the invoice number and date; using AI fallback");
-        } catch (Exception e) {
-            log.warn("PaddleX OCR unavailable; using AI fallback: {}", e.getMessage());
-        }
-
-        final Resource resource = new ByteArrayResource(imageBytes);
-        final UserMessage.Builder builder = UserMessage.builder().text(AI_PROMPT);
-        builder.media(new Media(mimeType, resource));
-        final Invoice result = chatClient.prompt(new Prompt(builder.build())).call().entity(Invoice.class);
-        final Invoice invoice = result == null ? new Invoice() : result;
-        final boolean complete = invoice.invoiceNumber.matches("[A-Z]{2}-[0-9]{8}") && !NA.equals(invoice.invoiceDate);
-        return new RecognizedInvoice(invoice, complete ? InvoiceRecognitionSource.AI : null);
-    }
-
-    private record RecognizedInvoice(Invoice invoice, @Nullable InvoiceRecognitionSource source) {}
 
     public void deleteInvoice(final String key) {
         final VaadinServletRequest vaadinRequest = (VaadinServletRequest) VaadinService.getCurrentRequest();

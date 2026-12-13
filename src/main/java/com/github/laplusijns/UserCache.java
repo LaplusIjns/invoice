@@ -18,8 +18,8 @@ public class UserCache {
         super();
     }
 
-    public void put(final String uuid, final UserData data) {
-        fileCache.put(uuid, data);
+    UserData getOrCreate(final String uuid) {
+        return fileCache.get(uuid, _ -> new UserData());
     }
 
     public @Nullable UserData get(final String uuid) {
