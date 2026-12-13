@@ -14,9 +14,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.URLConnection;
 import java.time.Duration;
-import java.util.ArrayList;
 import java.util.Base64;
-import java.util.Collections;
 import java.util.Date;
 import java.util.List;
 import java.util.UUID;
@@ -96,8 +94,8 @@ public class ProcessService {
     }
 
     @NonNull
-    public Flux<@NonNull InvoiceDTO> invoiceSubscription(final String jsessionid) {
-        return invoiceChannels.invoiceSubscription(jsessionid);
+    public Flux<@NonNull List<@NonNull InvoiceDTO>> invoiceSubscription(@NonNull final String jsessionid) {
+        return invoiceChannels.changes(jsessionid).map(_ -> data(jsessionid));
     }
 
     public ProcessService(
@@ -145,7 +143,7 @@ public class ProcessService {
     public @NonNull List<@NonNull InvoiceDTO> data(@NonNull final String jsessionid) {
         final var result = userCache.get(jsessionid);
         if (result != null) {
-            return result.getData();
+            return List.copyOf(result.getData());
         }
         return List.of();
     }
@@ -181,7 +179,7 @@ public class ProcessService {
                         InvoiceProcessingStatus.PENDING_CONFIRMATION);
         data.add(invoiceDTO);
         log.info("{}", jsessionId);
-        final EmitResult emitResult = invoiceChannels.tryEmitNext(jsessionId, invoiceDTO);
+        final EmitResult emitResult = invoiceChannels.invoiceChanged(jsessionId);
         log.info("emitResult {}", emitResult);
     }
 
@@ -198,8 +196,8 @@ public class ProcessService {
         final List<InvoiceDTO> data = userData.getData();
         final InvoiceDTO initDTO = new InvoiceDTO(
                 key, "", "", null, InvoiceResult.PROGRESS, uuid, InvoiceProcessingStatus.QUEUED);
-        final EmitResult initEmitResult = invoiceChannels.tryEmitNext(jsessionId, initDTO);
         data.add(initDTO);
+        final EmitResult initEmitResult = invoiceChannels.invoiceChanged(jsessionId);
         log.info("exception emitResult {}", initEmitResult);
         log.info("task start {}", new Date());
         // 把 OCR 任務加入隊列，不直接執行
@@ -235,7 +233,7 @@ public class ProcessService {
                         InvoiceProcessingStatus.PENDING_CONFIRMATION);
                 replaceInvoice(data, invoiceDTO);
                 log.info("{}", jsessionId);
-                final EmitResult emitResult = invoiceChannels.tryEmitNext(jsessionId, invoiceDTO);
+                final EmitResult emitResult = invoiceChannels.invoiceChanged(jsessionId);
                 log.info("emitResult {}", emitResult);
 
             } catch (Exception e) {
@@ -249,7 +247,7 @@ public class ProcessService {
                         uuid,
                         InvoiceProcessingStatus.FAILED);
                 replaceInvoice(data, invoiceDTO);
-                final EmitResult emitResult = invoiceChannels.tryEmitNext(jsessionId, invoiceDTO);
+                final EmitResult emitResult = invoiceChannels.invoiceChanged(jsessionId);
                 log.info("exception emitResult {}", emitResult);
             }
         });
@@ -285,7 +283,7 @@ public class ProcessService {
             }
         }
         if (updatedInvoice != null) {
-            final EmitResult emitResult = invoiceChannels.tryEmitNext(jsessionId, updatedInvoice);
+            final EmitResult emitResult = invoiceChannels.invoiceChanged(jsessionId);
             log.info("invoice {} status changed to {}; emitResult {}", key, processingStatus, emitResult);
         }
     }
@@ -298,7 +296,6 @@ public class ProcessService {
                     return;
                 }
             }
-            data.add(invoiceDTO);
         }
     }
 
@@ -371,7 +368,7 @@ public class ProcessService {
                 return;
             }
 
-            final EmitResult emitResult = invoiceChannels.tryEmitNext(jsessionId, updatedInvoice);
+            final EmitResult emitResult = invoiceChannels.invoiceChanged(jsessionId);
             log.info("invoice {} reprocessed; emitResult {}", key, emitResult);
         } catch (Exception e) {
             log.error("invoice {} reprocessing failed", key, e);
@@ -439,13 +436,10 @@ public class ProcessService {
         if (user == null) {
             return;
         }
-        var data = user.getData();
-        data = Collections.synchronizedList(
-                new ArrayList<>(data.stream().filter(t -> !t.key().equals(key)).toList()));
-        final UserData userData = new UserData();
-        userData.setData(data);
-        userCache.put(id, userData);
-        imageCache.delete(key);
+        if (user.getData().removeIf(invoice -> invoice.key().equals(key))) {
+            imageCache.delete(key);
+            invoiceChannels.invoiceChanged(id);
+        }
     }
 
     static class Invoice {

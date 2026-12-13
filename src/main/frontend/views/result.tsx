@@ -15,6 +15,7 @@ import {
   TextFieldElement,
 } from '@vaadin/react-components';
 import { useState, useEffect, useRef, useCallback, useMemo, memo } from 'react';
+import { ActionOnLostSubscription, type Subscription } from '@vaadin/hilla-frontend';
 import { ProcessService } from 'Frontend/generated/endpoints';
 import InvoiceDTO from 'Frontend/generated/com/github/laplusijns/InvoiceDTO';
 import { useSignal } from '@vaadin/hilla-react-signals';
@@ -29,6 +30,7 @@ type InvoiceProcessingStatus = '排隊中' | '辨識中' | '失敗' | '待確認
 type InvoiceAction = MenuBarItem<{ action?: 'download' | 'reprocess' | 'delete' }>;
 
 const compactResultsQuery = '(max-width: 767px)';
+const invoiceFallbackInterval = 2_000;
 
 const recognitionSourceLabels = {
   QR_CODE: 'QR Code',
@@ -159,7 +161,6 @@ export default function ResultView() {
   const [selectedPreview, setSelectedPreview] = useState<string | null>(null);
   const [reprocessingKeys, setReprocessingKeys] = useState<Set<string>>(() => new Set());
   const jsessionidRef = useRef<string>('');
-  const subscriptionRef = useRef<any>(null);
 
   const periodFilterItems = useMemo(
     () => [
@@ -188,25 +189,60 @@ export default function ResultView() {
   }, []);
 
   useEffect(() => {
-    ProcessService.jsessionId().then((jsessionid: string) => {
-      jsessionidRef.current = jsessionid;
+    let active = true;
+    let connected = false;
+    let subscription: Subscription<InvoiceDTO[]> | undefined;
+    let fallbackRequest: AbortController | undefined;
 
-      ProcessService.data(jsessionid).then((dtos: InvoiceDTO[]) => {
-        setInvoices(dtos);
-      });
+    async function syncWhileDisconnected() {
+      if (!active || connected || fallbackRequest || !jsessionidRef.current) {
+        return;
+      }
 
-      subscriptionRef.current = ProcessService.invoiceSubscription(jsessionid).onNext((update: InvoiceDTO) => {
-        setInvoices((previous) => {
-          const exists = previous.some((item) => item.key === update.key);
-          return exists
-            ? previous.map((item) => (item.key === update.key ? update : item))
-            : [...previous, update];
-        });
-      });
-    });
+      const request = new AbortController();
+      fallbackRequest = request;
+      try {
+        const snapshot = await ProcessService.data(jsessionidRef.current, { signal: request.signal, mute: true });
+        if (!request.signal.aborted) {
+          setInvoices(snapshot);
+        }
+      } catch (error) {
+        if (!request.signal.aborted) {
+          console.error(error);
+        }
+      } finally {
+        fallbackRequest = undefined;
+      }
+    }
+
+    ProcessService.jsessionId()
+      .then((jsessionid) => {
+        if (!active) {
+          return;
+        }
+
+        jsessionidRef.current = jsessionid;
+        subscription = ProcessService.invoiceSubscription(jsessionid)
+          .onNext((snapshot) => {
+            fallbackRequest?.abort();
+            setInvoices(snapshot);
+          })
+          .onSubscriptionLost(() => ActionOnLostSubscription.RESUBSCRIBE)
+          .onConnectionStateChange(({ detail }) => {
+            connected = detail.state === 'connected';
+            void syncWhileDisconnected();
+          })
+          .onError((error) => console.error(error));
+      })
+      .catch((error) => console.error(error));
+
+    const fallbackTimer = window.setInterval(syncWhileDisconnected, invoiceFallbackInterval);
 
     return () => {
-      subscriptionRef.current?.cancel();
+      active = false;
+      window.clearInterval(fallbackTimer);
+      fallbackRequest?.abort();
+      subscription?.cancel();
     };
   }, []);
 
